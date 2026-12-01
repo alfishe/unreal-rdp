@@ -1,0 +1,6 @@
+# LeakSanitizer suppressions: leaks inside system libraries, not ours (each
+# checked: our side frees what it gets). Used by ctest in every build.
+# libpam 1.5: pam_start_confdir with a service file that does not exist
+leak:libpam.so.0
+# the GPU's GBM backend (NVIDIA), at gbm_create_device; gbm_device_destroy is called
+leak:gbm_create_device

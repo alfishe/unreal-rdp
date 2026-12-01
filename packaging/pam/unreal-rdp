@@ -1,0 +1,7 @@
+# PAM service of unreal-rdp: checks the user name and password an RDP client
+# sends. Install as /etc/pam.d/unreal-rdp (Debian/Ubuntu layout; on Fedora
+# use "auth include system-auth" / "account include system-auth").
+# Without this file PAM uses /etc/pam.d/other, which on Debian/Ubuntu is the
+# same and on Fedora refuses everyone.
+@include common-auth
+@include common-account

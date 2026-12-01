@@ -1,0 +1,4 @@
+# kept byte for byte: fuzz inputs and test data, vendored sources as released
+tests/fuzz/corpus/** binary
+tests/data/** binary
+3rdparty/** -text
