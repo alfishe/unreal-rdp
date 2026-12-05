@@ -157,6 +157,23 @@ void test_environment_overrides()
     CHECK(activation(env, "CHROME_CONFIG_HOME") == "/mine");
 }
 
+void test_environment_locales()
+{
+    // locales the system does not have are left out (ssh passes a Mac's
+    // LC_CTYPE=UTF-8; gnome-terminal-server exits on it), the rest stays
+    const auto env = session_environment({"HOME=/h", "LANG=C.UTF-8", "LC_CTYPE=UTF-8", "LC_TIME=xx_NOWHERE.UTF-8",
+                                          "LC_NUMERIC=POSIX", "LC_ALL=", "LANGUAGE=en:xx", "LC_X_NOT_LOCALE"},
+                                         std::nullopt, "d");
+    CHECK(has(env.shell, "LANG=C.UTF-8"));
+    CHECK(has(env.shell, "LC_NUMERIC=POSIX"));
+    CHECK(has(env.shell, "LC_ALL="));
+    CHECK(has(env.shell, "LANGUAGE=en:xx"));
+    CHECK(has(env.shell, "LC_X_NOT_LOCALE"));
+    CHECK(count(env.shell, "LC_CTYPE=") == 0);
+    CHECK(count(env.shell, "LC_TIME=") == 0);
+    CHECK_EQ(env.dropped_locales.size(), size_t(2));
+}
+
 }  // namespace
 
 int main()
@@ -168,5 +185,6 @@ int main()
     test_pick();
     test_environment();
     test_environment_overrides();
+    test_environment_locales();
     return test_result();
 }

@@ -69,7 +69,11 @@ run()
     for _ in $(seq 1 40); do grep -aq "sound: .*Hz" "$work/$name/server.log" && break; sleep 0.25; done
     sleep 1
     if [ -n "$sink" ]; then
-        paplay --device="$sink" "$work/tone.wav" || bad "$name: paplay failed"
+        # a name of its own: WirePlumber restores what was set for an
+        # application name (a "paplay" muted once stays muted), and 0.4
+        # ignores state.restore-props=false (compares a string to false)
+        paplay --device="$sink" --property=application.name=unreal-rdp-audio-test "$work/tone.wav" ||
+            bad "$name: paplay failed"
     else
         bad "$name: no sound output"
     fi

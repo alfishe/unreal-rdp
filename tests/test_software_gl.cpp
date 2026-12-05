@@ -155,7 +155,7 @@ void test_colours(SoftwareKind kind)
         CHECK(enc != nullptr);
         if (!enc)
             return;
-        CHECK(enc->copy_in(kSrcY));
+        CHECK(enc->copy_in(0, kSrcY));
         glFlush();
         CHECK(enc->encode(1, 0, 0, true));
         CHECK(c.wait(1));
@@ -226,7 +226,7 @@ void test_sequence(SoftwareKind kind)
         CHECK(std::string(enc->name()).find(kind_name(kind)) != std::string::npos);
         for (int f = 0; f < kFrames; f++) {
             Fb fb(kW, kFbH, framebuffer(static_cast<uint32_t>(f)));
-            CHECK(enc->copy_in(kSrcY));  // waits for a free input: at most two at once
+            CHECK(enc->copy_in(0, kSrcY));  // waits for a free input: at most two at once
             glFlush();
             CHECK(enc->encode(static_cast<uint32_t>(100 + f), 7, 9, f == 0 || f == kKey));
         }
@@ -288,6 +288,74 @@ void test_sequence(SoftwareKind kind)
 bool named(const std::unique_ptr<Encoder>& e, const char* what)
 {
     return e && std::string(e->name()).find(what) != std::string::npos;
+}
+
+// The limits the tiles are cut by are the encoders' real ones: at each
+// limit an encoder is made, one step (16 pixels) past it none is. Auto's
+// limits are within every backend's; URDP_TEST_ENCODER_CAPS narrows them.
+void test_caps()
+{
+    EncoderConfig cfg;
+    cfg.sw_threads = 2;
+    auto codec = [&](SoftwareKind k, int w, int h) {
+        return k == SoftwareKind::X264 ? make_x264(cfg, w, h) != nullptr : make_openh264(cfg, w, h) != nullptr;
+    };
+    for (SoftwareKind k : {SoftwareKind::X264, SoftwareKind::OpenH264}) {
+        const EncoderCaps c = software_caps(k);
+        if (!c.available)
+            continue;
+        if (c.max_width) {
+            CHECK(codec(k, c.max_width, 16));
+            CHECK(!codec(k, c.max_width + 16, 16));
+        }
+        if (c.max_height) {
+            CHECK(codec(k, 16, c.max_height));
+            CHECK(!codec(k, 16, c.max_height + 16));
+        }
+        if (c.max_macroblocks) {
+            // as wide as a frame of that many macroblocks 72 rows high
+            const int w = c.max_macroblocks / 72 * 16;
+            CHECK(codec(k, w, 72 * 16));
+            CHECK(!codec(k, w, 73 * 16));
+        }
+        std::printf("%s limits: %dx%d, %d macroblocks\n", kind_name(k), c.max_width, c.max_height,
+                    c.max_macroblocks);
+    }
+    const EncoderCaps nv = NvencGlEncoder::caps();
+    if (nv.available) {
+        CHECK(nv.max_width >= 1920 && nv.max_height >= 1080 && nv.max_macroblocks >= 120 * 68);
+        auto nvenc = [&](int w, int h) {
+            EncoderConfig e;
+            e.width = w;
+            e.height = h;
+            return NvencGlEncoder::create(e, [](EncodedPicture&&) {}) != nullptr;
+        };
+        CHECK(nvenc(nv.max_width, 64));
+        CHECK(!nvenc(nv.max_width + 16, 64));
+        CHECK(nvenc(64, nv.max_height));
+        CHECK(!nvenc(64, nv.max_height + 16));
+        std::printf("NVENC limits: %dx%d, %d macroblocks\n", nv.max_width, nv.max_height, nv.max_macroblocks);
+    } else {
+        std::printf("NVENC: none, its limits not checked\n");
+    }
+    const EncoderCaps any = encoder_caps(EncoderConfig::Backend::Auto);
+    CHECK(any.available);
+    for (const EncoderCaps& c : {nv, software_caps(SoftwareKind::X264), software_caps(SoftwareKind::OpenH264)}) {
+        if (!c.available)
+            continue;
+        if (c.max_width)
+            CHECK(any.max_width && any.max_width <= c.max_width);
+        if (c.max_height)
+            CHECK(any.max_height && any.max_height <= c.max_height);
+        if (c.max_macroblocks)
+            CHECK(any.max_macroblocks && any.max_macroblocks <= c.max_macroblocks);
+    }
+    setenv("URDP_TEST_ENCODER_CAPS", "1920x1080", 1);
+    const EncoderCaps narrow = encoder_caps(EncoderConfig::Backend::Auto);
+    unsetenv("URDP_TEST_ENCODER_CAPS");
+    CHECK_EQ(narrow.max_width, 1920);
+    CHECK_EQ(narrow.max_height, 1080);
+    CHECK_EQ(narrow.max_macroblocks, any.max_macroblocks);
 }
 
 void test_factory()
@@ -378,5 +446,6 @@ int main()
         test_sequence(kind);
     }
     test_factory();
+    test_caps();
     return test_result();
 }

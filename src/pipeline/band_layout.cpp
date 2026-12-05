@@ -26,4 +26,51 @@ std::vector<Band> split_bands(int height, int count)
     return bands;
 }
 
+namespace {
+
+int macroblocks(int w, int h) { return ((w + 15) / 16) * ((h + 15) / 16); }
+
+bool fits(const Band& b, const EncoderCaps& caps)
+{
+    return (!caps.max_width || b.width <= caps.max_width) && (!caps.max_height || b.height <= caps.max_height) &&
+           (!caps.max_macroblocks || macroblocks(b.width, b.height) <= caps.max_macroblocks);
+}
+
+std::vector<Band> grid(int width, int height, int cols, int rows)
+{
+    std::vector<Band> tiles;
+    const auto columns = split_bands(width, cols);
+    for (const Band& r : split_bands(height, rows))
+        for (const Band& c : columns)
+            tiles.push_back({r.y, r.height, c.y, c.height});
+    return tiles;
+}
+
+}  // namespace
+
+std::vector<Band> split_tiles(int width, int height, int bands, const EncoderCaps& caps)
+{
+    if (width <= 0 || height <= 0)
+        return {};
+    auto at_least = [](int size, int max) { return max > 0 ? (size + max - 1) / max : 1; };
+    const int max_rows = std::max(1, height / 16), max_cols = std::max(1, width / 16);
+    int rows = std::clamp(std::max(bands, at_least(height, caps.max_height)), 1, max_rows);
+    int cols = std::clamp(at_least(width, caps.max_width), 1, max_cols);
+    for (;;) {
+        auto tiles = grid(width, height, cols, rows);
+        const bool ok = std::all_of(tiles.begin(), tiles.end(), [&](const Band& t) { return fits(t, caps); });
+        if (ok || (rows >= max_rows && cols >= max_cols))
+            return tiles;
+        // too wide (the 16 pixel rounding can make a column wider than
+        // width / cols): another column; else (too high, too many
+        // macroblocks) another band while there can be one
+        const bool too_wide = std::any_of(tiles.begin(), tiles.end(),
+                                          [&](const Band& t) { return caps.max_width && t.width > caps.max_width; });
+        if ((too_wide || rows >= max_rows) && cols < max_cols)
+            cols++;
+        else
+            rows++;
+    }
+}
+
 }  // namespace urdp

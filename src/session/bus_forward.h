@@ -11,6 +11,16 @@
 // (the portal at its start, and with it the first GTK or SDL application)
 // waits for the bus timeout, 25 s. Forwarded, the session uses the user's
 // keyring, unlocked as it is.
+//
+// And for the document portal (org.freedesktop.portal.Documents): activated
+// on the session's bus it cannot mount its FUSE file system on
+// XDG_RUNTIME_DIR/doc, where the user's own portal has it, and exits at the
+// first call; sandboxed applications (snaps) find their files there, so the
+// session has to use the user's portal.
+//
+// Calls reach the source's owner from this process: a service that tells its
+// callers apart by their process (the document portal does, sandboxed or
+// not) sees every caller of the target bus as this one, unsandboxed.
 #pragma once
 
 #include <atomic>
@@ -34,8 +44,10 @@ public:
     BusForward& operator=(const BusForward&) = delete;
 
     // Owns `name` on the bus at `to` for the owner of `name` on the bus at
-    // `from`. Fails (and does nothing) if `name` has no owner on `from`: then
-    // the target bus keeps its own way to provide it. Calls time out after
+    // `from`. A name without an owner on `from` is started there (D-Bus
+    // activation, if the bus knows the service). Fails (and does nothing) if
+    // `name` still has no owner on `from`: then the target bus keeps its own
+    // way to provide it. Unix file descriptors go along both ways. Calls time out after
     // `timeout_ms` (the source's owner may wait for a person, an unlock).
     bool start(const std::string& from, const std::string& to, const std::string& name,
                int timeout_ms = 120000);

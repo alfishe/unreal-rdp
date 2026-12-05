@@ -24,4 +24,11 @@ std::unique_ptr<Encoder> create_encoder(const EncoderConfig& cfg, PictureSink si
 
 const char* backend_name(EncoderConfig::Backend b);
 
+// What every encoder create_encoder() may make for `backend` takes. Auto:
+// within NVENC's limits (where it is there) and the software codecs' it
+// may fall back to, so that the tiles fit whichever encoder a tile gets.
+// The GL context must be current.
+// URDP_TEST_ENCODER_CAPS=WxH[:MACROBLOCKS] (tests): smaller limits on top.
+EncoderCaps encoder_caps(EncoderConfig::Backend backend);
+
 }  // namespace urdp

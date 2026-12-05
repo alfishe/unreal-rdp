@@ -30,10 +30,10 @@ public:
 
     bool init();
     // Writes the views of rows [src_y, src_y + band_h) and columns
-    // [0, band_w) of `src` into main_tex and aux_tex (made by the caller:
+    // [src_x, src_x + band_w) of `src` into main_tex and aux_tex (made by the caller:
     // GL_TEXTURE_RECTANGLE, GL_R8 immutable storage, width x height * 3 / 2),
     // at the aligned size.
-    bool split(Avc444Version v, GLuint src, int src_y, int band_w, int band_h, GLuint main_tex, GLuint aux_tex,
+    bool split(Avc444Version v, GLuint src, int src_x, int src_y, int band_w, int band_h, GLuint main_tex, GLuint aux_tex,
                int width, int height);
 
 private:

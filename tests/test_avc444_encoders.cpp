@@ -55,17 +55,18 @@ namespace {
 constexpr int kSkip = 77;
 constexpr int kW = 1000, kH = 120;   // the band: neither a multiple of 16
 constexpr int kAW = 1008, kAH = 128;  // aligned
-constexpr int kSrcY = 24, kFbH = kH + 48;
+// where the band is in the framebuffer: a tile, not at its left edge
+constexpr int kSrcX = 40, kSrcY = 24, kFbW = kW + 80, kFbH = kH + 48;
 
 // the framebuffer: the pattern in the band, frame f; another colour around
 std::vector<uint8_t> framebuffer(uint32_t f)
 {
-    std::vector<uint8_t> rgba(static_cast<size_t>(kW) * kFbH * 4);
+    std::vector<uint8_t> rgba(static_cast<size_t>(kFbW) * kFbH * 4);
     for (int y = 0; y < kFbH; y++)
-        for (int x = 0; x < kW; x++) {
-            uint8_t* px = &rgba[(static_cast<size_t>(y) * kW + x) * 4];
-            if (y >= kSrcY && y < kSrcY + kH)
-                avc444_pattern_rgb(static_cast<uint32_t>(x), static_cast<uint32_t>(y - kSrcY), f, px);
+        for (int x = 0; x < kFbW; x++) {
+            uint8_t* px = &rgba[(static_cast<size_t>(y) * kFbW + x) * 4];
+            if (y >= kSrcY && y < kSrcY + kH && x >= kSrcX && x < kSrcX + kW)
+                avc444_pattern_rgb(static_cast<uint32_t>(x - kSrcX), static_cast<uint32_t>(y - kSrcY), f, px);
             else
                 px[0] = 255, px[1] = 0, px[2] = 255;
             px[3] = 255;
@@ -89,9 +90,9 @@ std::vector<uint8_t> yuv444(const std::vector<uint8_t>& rgba)
     std::vector<uint8_t> p(static_cast<size_t>(kAW) * kAH * 3);
     for (int y = 0; y < kAH; y++)
         for (int x = 0; x < kAW; x++) {
-            const int sx = std::min(x, kW - 1), sy = std::min(y, kH - 1) + kSrcY;
+            const int sx = std::min(x, kW - 1) + kSrcX, sy = std::min(y, kH - 1) + kSrcY;
             uint8_t v[3];
-            to_yuv(&rgba[(static_cast<size_t>(sy) * kW + sx) * 4], v);
+            to_yuv(&rgba[(static_cast<size_t>(sy) * kFbW + sx) * 4], v);
             for (int i = 0; i < 3; i++)
                 p[(static_cast<size_t>(i) * kAH + y) * kAW + x] = v[i];
         }
@@ -135,7 +136,7 @@ GLuint upload(const std::vector<uint8_t>& rgba)
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     // default sampling state, incomplete for sampling, as imported buffers are
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kW, kFbH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kFbW, kFbH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     glBindTexture(GL_TEXTURE_2D, 0);
     return tex;
 }
@@ -177,7 +178,7 @@ void test_split()
             glTexSubImage2D(GL_TEXTURE_RECTANGLE, 0, 0, 0, kAW, kAH * 3 / 2, GL_RED, GL_UNSIGNED_BYTE, poison.data());
         }
         glBindTexture(GL_TEXTURE_RECTANGLE, 0);
-        CHECK(split.split(v, src, kSrcY, kW, kH, mt, at, kAW, kAH));
+        CHECK(split.split(v, src, kSrcX, kSrcY, kW, kH, mt, at, kAW, kAH));
         glFinish();
         const auto gm = read_view(mt), ga = read_view(at);
         I420 rm, ra;
@@ -231,7 +232,7 @@ void bench_split()
         GLuint64 total = 0;
         for (int i = 0; i < kRuns + 5; i++) {
             glBeginQuery(GL_TIME_ELAPSED, q);
-            CHECK(split.split(v, src, 0, bw, bh, tex[0], tex[1], aw, ah));
+            CHECK(split.split(v, src, 0, 0, bw, bh, tex[0], tex[1], aw, ah));
             glEndQuery(GL_TIME_ELAPSED);
             GLuint64 ns = 0;
             glGetQueryObjectui64v(q, GL_QUERY_RESULT, &ns);
@@ -340,7 +341,7 @@ bool test_encode(const Kind& k, Avc444Version v, int frames, bool split, bool st
             const GLuint src = upload(frame(f));
             glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
             glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
-            CHECK(enc->copy_in(kSrcY));
+            CHECK(enc->copy_in(kSrcX, kSrcY));
             glFinish();
             CHECK(enc->encode(static_cast<uint32_t>(f + 1), 0, 0, f == 0));
             CHECK(enc->encode_aux());
@@ -502,7 +503,7 @@ void test_adaptive(const Kind& k, Avc444Version v)
             const GLuint src = upload(framebuffer(static_cast<uint32_t>(f)));
             glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
             glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
-            CHECK(enc->copy_in(kSrcY));
+            CHECK(enc->copy_in(kSrcX, kSrcY));
             glFinish();
             enc->set_aux(aux);
             const size_t n = got.size();
@@ -537,7 +538,7 @@ void test_adaptive(const Kind& k, Avc444Version v)
             const GLuint src = upload(framebuffer(8));
             glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
             glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
-            CHECK(enc->copy_in(kSrcY));
+            CHECK(enc->copy_in(kSrcX, kSrcY));
             glFinish();
             refine(false);
             enc->set_aux(true);

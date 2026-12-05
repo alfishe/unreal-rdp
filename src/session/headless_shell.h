@@ -12,6 +12,14 @@
 
 namespace urdp {
 
+// Services of the server's own session bus that a headless session's bus
+// gets from it (HeadlessShell::start).
+struct SessionForwards
+{
+    bool secrets = true;    // the user's keyring, org.freedesktop.secrets
+    bool documents = true;  // the document portal, org.freedesktop.portal.Documents
+};
+
 class HeadlessShell
 {
 public:
@@ -24,11 +32,10 @@ public:
     // like "ubuntu"; empty: the user's own choice from the display manager)
     // and waits until mutter's ScreenCast service is up. `profile`: the
     // browser profiles' directory name (session_environment()).
-    // `secrets`: the user's secret service (org.freedesktop.secrets of the
-    // server's own session bus) is served on the session's bus
-    // (bus_forward.h); off, the session's bus activates its own.
+    // `forwards`: services of the server's own session bus served on the
+    // session's bus (bus_forward.h); off, the session's bus activates its own.
     bool start(const std::string& wayland_display, const std::string& desktop = {},
-               const std::string& profile = "headless", bool secrets = true);
+               const std::string& profile = "headless", SessionForwards forwards = {});
     void stop();
     const std::string& bus_address() const { return bus_address_; }
 
@@ -39,6 +46,7 @@ private:
     int alive_fd_ = -1;  // write end of the pipe the shell watches for our exit
     std::string bus_address_;
     std::unique_ptr<BusForward> secrets_;
+    std::unique_ptr<BusForward> documents_;
 };
 
 }  // namespace urdp

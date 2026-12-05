@@ -760,12 +760,12 @@ void Peer::apply_layout()
         const uint16_t id = next_surface_id_++;
         RDPGFX_CREATE_SURFACE_PDU cs{};
         cs.surfaceId = id;
-        cs.width = static_cast<UINT16>(next.width);
+        cs.width = static_cast<UINT16>(b.width);
         cs.height = static_cast<UINT16>(b.height);
         cs.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
         RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map{};
         map.surfaceId = id;
-        map.outputOriginX = 0;
+        map.outputOriginX = static_cast<UINT32>(b.x);
         map.outputOriginY = static_cast<UINT32>(b.y);
         if (gfx_->CreateSurface(gfx_, &cs) != CHANNEL_RC_OK ||
             gfx_->MapSurfaceToOutput(gfx_, &map) != CHANNEL_RC_OK) {
@@ -839,7 +839,7 @@ bool Peer::send_frame_pdus(const EncodedFrame& f)
     for (size_t i = 0; i < f.bands.size(); i++) {
         const EncodedPicture& pic = f.bands[i];
         const Band& b = layout_.bands[i];
-        RECTANGLE_16 rect{0, 0, static_cast<UINT16>(layout_.width), static_cast<UINT16>(b.height)};
+        RECTANGLE_16 rect{0, 0, static_cast<UINT16>(b.width), static_cast<UINT16>(b.height)};
         RDPGFX_H264_QUANT_QUALITY quant{};
         quant.qp = static_cast<BYTE>(qp);
         quant.qualityVal = 100;
@@ -878,7 +878,7 @@ bool Peer::send_frame_pdus(const EncodedFrame& f)
         cmd.format = PIXEL_FORMAT_BGRX32;
         cmd.left = 0;
         cmd.top = 0;
-        cmd.right = static_cast<UINT32>(layout_.width);
+        cmd.right = static_cast<UINT32>(b.width);
         cmd.bottom = static_cast<UINT32>(b.height);
         cmd.width = cmd.right;
         cmd.height = cmd.bottom;

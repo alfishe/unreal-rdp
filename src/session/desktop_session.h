@@ -37,6 +37,10 @@ struct SessionEnvironment
     std::vector<std::string> shell;  // NAME=VALUE for gnome-shell, and so the applications it starts
     // for the session bus to start services with (UpdateActivationEnvironment)
     std::vector<std::pair<std::string, std::string>> activation;
+    // NAME=VALUE of the inherited locale variables left out: locales this
+    // system does not have (ssh passes the client's, LC_CTYPE=UTF-8 from a
+    // Mac; gnome-terminal-server exits on them, glib warns)
+    std::vector<std::string> dropped_locales;
 };
 
 // The environment of a headless desktop, from the server's own (`inherited`,

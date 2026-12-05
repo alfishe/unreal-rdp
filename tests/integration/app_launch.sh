@@ -7,11 +7,15 @@
 # - The secret service and the portal start on the session's bus at once
 #   (no wait for the bus timeout); the secret service is the user's keyring
 #   (session/bus_forward.h). Needs a keyring on the server's own session bus.
+# - The document portal of the session's bus is the user's, with its files
+#   at XDG_RUNTIME_DIR/doc (one of the session's own cannot mount there and
+#   exits): a file added through it shows there.
 #
 # A client is connected first: without a stream the headless shell has no
 # monitor and clients do not get a usable display.
 #
-# Needs: gnome-shell, gnome-terminal, gdbus, Xvfb, xfreerdp with H.264.
+# Needs: gnome-shell, gnome-terminal, gdbus, python3-gi, xdg-document-portal,
+# Xvfb, xfreerdp with H.264.
 # usage: tests/integration/app_launch.sh BUILD_DIR
 # env:   XFREERDP (xfreerdp3), TLS_CERT, TLS_KEY (default:
 #        ~/.config/unreal-rdp/tls.{crt,key}), PORT (3401), XDISPLAY (:79)
@@ -107,6 +111,39 @@ else
     echo "FAIL: the portal did not answer"
     fail=1
 fi
+
+# The document portal: sandboxed applications (snaps) get their files from
+# XDG_RUNTIME_DIR/doc, which the user's portal holds. Regression: the
+# session's bus activated a portal of its own, which could not mount there
+# and exited at every call (NoReply).
+doc_file=$(mktemp "${TMPDIR:-/tmp}/urdp-doc-XXXXXX")
+echo urdp >"$doc_file"
+if out=$(timeout 30 python3 - "$bus" "$doc_file" 2>&1 <<'PY'
+import os, sys
+from gi.repository import Gio, GLib
+bus = Gio.DBusConnection.new_for_address_sync(
+    sys.argv[1], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
+name, path, iface = 'org.freedesktop.portal.Documents', '/org/freedesktop/portal/documents', 'org.freedesktop.portal.Documents'
+mount = bytes(bus.call_sync(name, path, iface, 'GetMountPoint', None, None, 0, 10000, None)[0]).rstrip(b'\0').decode()
+want = os.path.join(os.environ['XDG_RUNTIME_DIR'], 'doc')
+if mount != want:
+    sys.exit('mount point %s, want %s' % (mount, want))
+fds = Gio.UnixFDList.new()
+h = fds.append(os.open(sys.argv[2], os.O_RDONLY | os.O_PATH))
+doc = bus.call_with_unix_fd_list_sync(name, path, iface, 'Add', GLib.Variant('(hbb)', (h, False, False)),
+                                      None, 0, 10000, fds, None)[0][0]
+shown = os.path.join(mount, doc, os.path.basename(sys.argv[2]))
+ok = open(shown).read() == 'urdp\n'
+bus.call_sync(name, path, iface, 'Delete', GLib.Variant('(s)', (doc,)), None, 0, 10000, None)
+sys.exit(0 if ok else 'not shown at ' + shown)
+PY
+); then
+    echo "ok: the document portal is the user's ($XDG_RUNTIME_DIR/doc)"
+else
+    echo "FAIL: the document portal: $(tail -1 <<<"$out")"
+    fail=1
+fi
+rm -f "$doc_file"
 
 [ $fail -eq 0 ] && echo PASS
 exit $fail

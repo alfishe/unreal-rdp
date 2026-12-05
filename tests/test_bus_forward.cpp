@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // BusForward between two private D-Bus daemons: a service owns a name on the
 // source bus, callers on the target bus reach it through the forward
-// (replies, errors, one-way calls, signals), and the forward neither takes a
-// name the source has no owner for nor one the target already has.
+// (replies, errors, one-way calls, signals, file descriptors both ways), a
+// name the source can start (D-Bus activation: this binary with
+// --serve-activated) is started, and the forward neither takes a name the
+// source has no owner for nor one the target already has.
 #include "session/bus_forward.h"
 
+#include <fcntl.h>
 #include <gio/gio.h>
+#include <gio/gunixfdlist.h>
+#include <glib/gstdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -20,6 +31,7 @@ using namespace urdp;
 namespace {
 
 constexpr const char* kName = "org.example.Svc";
+constexpr const char* kActivated = "org.example.Activated";  // started by the source bus
 constexpr const char* kPath = "/org/example/Svc";
 constexpr const char* kIface = "org.example.Svc";
 constexpr const char* kXml =
@@ -28,6 +40,8 @@ constexpr const char* kXml =
     "<method name='Fail'/>"
     "<method name='Poke'/>"
     "<method name='Emit'><arg type='s' direction='in'/></method>"
+    "<method name='Size'><arg type='h' direction='in'/><arg type='t' direction='out'/></method>"
+    "<method name='Open'><arg type='s' direction='in'/><arg type='h' direction='out'/></method>"
     "<signal name='Changed'><arg type='s'/></signal>"
     "</interface></node>";
 
@@ -57,6 +71,7 @@ bool has_owner(GDBusConnection* c, const char* name)
 // synchronously from the main thread).
 struct Service
 {
+    std::string name = kName;
     std::string address;
     GMainContext* ctx = nullptr;
     GMainLoop* loop = nullptr;
@@ -64,6 +79,7 @@ struct Service
     std::thread thread;
     std::atomic<int> pokes{0};
     std::atomic<bool> ready{false};
+    std::atomic<bool> closed{false};  // the bus went away
     unsigned owner = 0;
 
     void start(const std::string& addr)
@@ -74,6 +90,10 @@ struct Service
         thread = std::thread([this] {
             g_main_context_push_thread_default(ctx);
             conn = connect(address);
+            g_signal_connect(conn, "closed", G_CALLBACK(+[](GDBusConnection*, gboolean, GError*, gpointer data) {
+                                 static_cast<Service*>(data)->closed = true;
+                             }),
+                             this);
             GDBusNodeInfo* info = g_dbus_node_info_new_for_xml(kXml, nullptr);
             static const GDBusInterfaceVTable vtable = {
                 [](GDBusConnection* c, const char*, const char*, const char*, const char* method, GVariant* params,
@@ -89,6 +109,30 @@ struct Service
                     } else if (m == "Poke") {
                         self->pokes++;
                         g_dbus_method_invocation_return_value(inv, nullptr);
+                    } else if (m == "Size") {
+                        // the size of the file whose descriptor came along
+                        gint32 h = -1;
+                        g_variant_get(params, "(h)", &h);
+                        GUnixFDList* fds = g_dbus_message_get_unix_fd_list(g_dbus_method_invocation_get_message(inv));
+                        const int fd = fds ? g_unix_fd_list_get(fds, h, nullptr) : -1;
+                        struct stat st{};
+                        if (fd < 0 || fstat(fd, &st) != 0) {
+                            g_dbus_method_invocation_return_dbus_error(inv, "org.example.Error.NoFd", "no fd");
+                        } else {
+                            g_dbus_method_invocation_return_value(inv, g_variant_new("(t)", guint64(st.st_size)));
+                        }
+                        if (fd >= 0)
+                            close(fd);
+                    } else if (m == "Open") {
+                        // a descriptor of the file at the path, in the reply
+                        const char* path = nullptr;
+                        g_variant_get(params, "(&s)", &path);
+                        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+                        GUnixFDList* fds = g_unix_fd_list_new();
+                        const int h = g_unix_fd_list_append(fds, fd, nullptr);
+                        close(fd);
+                        g_dbus_method_invocation_return_value_with_unix_fd_list(inv, g_variant_new("(h)", h), fds);
+                        g_object_unref(fds);
                     } else {
                         const char* s = nullptr;
                         g_variant_get(params, "(&s)", &s);
@@ -102,7 +146,7 @@ struct Service
             g_dbus_node_info_unref(info);
             GVariant* r = g_dbus_connection_call_sync(
                 conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-                g_variant_new("(su)", kName, 4u), G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 2000, nullptr,
+                g_variant_new("(su)", name.c_str(), 4u), G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 2000, nullptr,
                 nullptr);
             if (r)
                 g_variant_unref(r);
@@ -135,11 +179,13 @@ struct Service
 };
 
 GVariant* call(GDBusConnection* c, const char* method, GVariant* args, std::string* error = nullptr,
-               int timeout_ms = 5000)
+               int timeout_ms = 5000, const char* name = kName, GUnixFDList* fds_in = nullptr,
+               GUnixFDList** fds_out = nullptr)
 {
     GError* err = nullptr;
-    GVariant* r = g_dbus_connection_call_sync(c, kName, kPath, kIface, method, args, nullptr,
-                                              G_DBUS_CALL_FLAGS_NONE, timeout_ms, nullptr, &err);
+    GVariant* r = g_dbus_connection_call_with_unix_fd_list_sync(c, name, kPath, kIface, method, args, nullptr,
+                                                                G_DBUS_CALL_FLAGS_NONE, timeout_ms, fds_in,
+                                                                fds_out, nullptr, &err);
     if (!r && err) {
         if (error) {
             gchar* name = g_dbus_error_get_remote_error(err);
@@ -247,6 +293,46 @@ void run(const std::string& source, const std::string& target)
         CHECK(per_call < 20);
         CHECK(fwd.calls() >= 205);
 
+        // a descriptor in the call reaches the service
+        char tmpl[] = "/tmp/urdp-bus-forward-XXXXXX";
+        const int tmp = mkstemp(tmpl);
+        CHECK(tmp >= 0);
+        CHECK(write(tmp, "12345", 5) == 5);
+        GUnixFDList* in = g_unix_fd_list_new();
+        const int h = g_unix_fd_list_append(in, tmp, nullptr);
+        error.clear();
+        r = call(client, "Size", g_variant_new("(h)", h), &error, 5000, kName, in);
+        g_object_unref(in);
+        CHECK(r != nullptr);
+        if (r) {
+            guint64 size = 0;
+            g_variant_get(r, "(t)", &size);
+            CHECK_EQ(size, guint64(5));
+            g_variant_unref(r);
+        } else {
+            std::printf("Size: %s\n", error.c_str());
+        }
+        // and one in the reply reaches the caller
+        GUnixFDList* out = nullptr;
+        r = call(client, "Open", g_variant_new("(s)", tmpl), nullptr, 5000, kName, nullptr, &out);
+        CHECK(r != nullptr);
+        CHECK(out != nullptr && g_unix_fd_list_get_length(out) == 1);
+        if (r && out && g_unix_fd_list_get_length(out) == 1) {
+            gint32 oh = -1;
+            g_variant_get(r, "(h)", &oh);
+            const int fd = g_unix_fd_list_get(out, oh, nullptr);
+            char buf[8] = {};
+            CHECK(fd >= 0 && pread(fd, buf, sizeof buf, 0) == 5 && std::memcmp(buf, "12345", 5) == 0);
+            if (fd >= 0)
+                close(fd);
+        }
+        if (r)
+            g_variant_unref(r);
+        if (out)
+            g_object_unref(out);
+        close(tmp);
+        unlink(tmpl);
+
         // a second forward of the same name: taken, refused
         BusForward again;
         CHECK(!again.start(source, target, kName));
@@ -263,14 +349,63 @@ void run(const std::string& source, const std::string& target)
         CHECK(!fwd.running());
         CHECK(wait_for([&] { return !has_owner(client, kName); }));
     }
+
+    // a name nobody owns yet but the source can start: started, forwarded
+    {
+        GDBusConnection* src = connect(source);
+        CHECK(!has_owner(src, kActivated));
+        BusForward fwd;
+        CHECK(fwd.start(source, target, kActivated, 3000));
+        CHECK(has_owner(src, kActivated));
+        GVariant* r = call(client, "Echo", g_variant_new("(s)", "started"), nullptr, 5000, kActivated);
+        CHECK(r != nullptr);
+        if (r) {
+            const char* s = nullptr;
+            g_variant_get(r, "(&s)", &s);
+            CHECK(std::string(s) == "started");
+            g_variant_unref(r);
+        }
+        fwd.stop();
+        g_object_unref(src);
+    }
     g_object_unref(client);
+}
+
+// --serve-activated: the service the source bus starts for kActivated, until
+// that bus goes away
+int serve_activated()
+{
+    const char* address = getenv("DBUS_STARTER_ADDRESS");
+    if (!address)
+        return 1;
+    Service svc;
+    svc.name = kActivated;
+    svc.start(address);
+    while (!svc.closed)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    svc.stop();
+    return 0;
 }
 
 }  // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc > 1 && std::strcmp(argv[1], "--serve-activated") == 0)
+        return serve_activated();
+
+    // the source bus starts this binary for kActivated
+    char self[PATH_MAX] = {};
+    if (!realpath(argv[0], self)) {
+        std::printf("cannot resolve %s\n", argv[0]);
+        return 1;
+    }
+    gchar* dir = g_dir_make_tmp("urdp-bus-forward-XXXXXX", nullptr);
+    std::ofstream(std::string(dir) + "/" + kActivated + ".service")
+        << "[D-BUS Service]\nName=" << kActivated << "\nExec=" << self << " --serve-activated\n";
+
     GTestDBus* a = g_test_dbus_new(G_TEST_DBUS_NONE);
+    g_test_dbus_add_service_dir(a, dir);
     g_test_dbus_up(a);
     const char* source = g_test_dbus_get_bus_address(a);
     if (!source) {
@@ -289,5 +424,8 @@ int main()
     g_object_unref(b);
     g_test_dbus_down(a);
     g_object_unref(a);
+    std::remove((std::string(dir) + "/" + kActivated + ".service").c_str());
+    g_rmdir(dir);
+    g_free(dir);
     return test_result();
 }

@@ -45,6 +45,8 @@ void usage(const char* prog)
                  "  --no-clipboard       no clipboard between the desktop and the client\n"
                  "  --no-secrets-forward headless: the session's bus starts its own secret\n"
                  "                       service instead of using the user's keyring\n"
+                 "  --no-documents-forward headless: the session's bus starts its own document\n"
+                 "                       portal (it cannot mount its files: snaps get none)\n"
                  "  --clip-cache DIR     where files copied on the client are kept for pasting\n"
                  "                       (XDG_CACHE_HOME/unreal-rdp/clipboard)\n"
                  "  --audio-block MS     sound is sent in blocks of MS milliseconds (10, 5..100)\n"
@@ -124,12 +126,12 @@ int main(int argc, char** argv)
     cfg.encoder.avc444_adaptive = false;
     std::string session = "console";
     std::string desktop;
-    bool secrets_forward = true;
+    urdp::SessionForwards forwards;
     bool audio = true;
     int audio_quantum = 256;
     enum { kCert = 1000, kKey, kNoAuth, kBus, kRenderNode, kSession, kConnector, kBind, kCursor, kDesktop, kSettle, kNoResize, kPamService, kPamConfdir, kNoAudio, kAudioBlock, kAudioQuantum,
     kAudioCodec,
-    kAudioBitrate, kKeepRateLimit, kNoSecretsForward, kRefresh, kNoClipboard, kClipCache, kH264Color, kAvc444, kAvc444Split,
+    kAudioBitrate, kKeepRateLimit, kNoSecretsForward, kNoDocumentsForward, kRefresh, kNoClipboard, kClipCache, kH264Color, kAvc444, kAvc444Split,
     kAvc444Adaptive, kEncoder };
     static const option opts[] = {
         {"port", required_argument, nullptr, 'p'},
@@ -146,6 +148,7 @@ int main(int argc, char** argv)
         {"no-audio", no_argument, nullptr, kNoAudio},
         {"no-clipboard", no_argument, nullptr, kNoClipboard},
         {"no-secrets-forward", no_argument, nullptr, kNoSecretsForward},
+        {"no-documents-forward", no_argument, nullptr, kNoDocumentsForward},
         {"clip-cache", required_argument, nullptr, kClipCache},
         {"h264-color", required_argument, nullptr, kH264Color},
         {"avc444", required_argument, nullptr, kAvc444},
@@ -186,7 +189,8 @@ int main(int argc, char** argv)
         case kNoResize: cfg.display_control = false; break;
         case kNoAudio: audio = false; break;
         case kNoClipboard: cfg.clipboard = false; break;
-        case kNoSecretsForward: secrets_forward = false; break;
+        case kNoSecretsForward: forwards.secrets = false; break;
+        case kNoDocumentsForward: forwards.documents = false; break;
         case kClipCache: cfg.clip_cache_dir = optarg; break;
         case kH264Color:
             if (std::strcmp(optarg, "bt709-full") == 0)
@@ -372,7 +376,7 @@ int main(int argc, char** argv)
             if (const size_t n = urdp::remove_stale_locked_sockets(dir, "urdp-"))
                 LOG_INFO("removed %zu stale wayland sockets of earlier sessions", n);
         }
-        if (!shell.start("urdp-" + std::to_string(getpid()), desktop, profile, secrets_forward))
+        if (!shell.start("urdp-" + std::to_string(getpid()), desktop, profile, forwards))
             return 1;
         cfg.bus_address = shell.bus_address();
         cfg.stream_kind = urdp::MutterSession::StreamKind::VirtualMonitor;
@@ -421,7 +425,8 @@ int main(int argc, char** argv)
                 server.end_desktop(kErrinfoLogoffByUser);
                 manager.stop();
                 shell.stop();
-                if (!shell.start("urdp-" + std::to_string(getpid()) + "-" + std::to_string(n), desktop, profile)) {
+                if (!shell.start("urdp-" + std::to_string(getpid()) + "-" + std::to_string(n), desktop, profile,
+                                 forwards)) {
                     LOG_ERR("cannot start a new desktop");
                     server.stop();
                     return;

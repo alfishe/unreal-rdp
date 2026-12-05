@@ -68,6 +68,13 @@ urdpc -u USER HOST:3390
 urdpc --stats HOST:3390      # frame rate, bitrate, sound queue every second
 ```
 
+FreeRDP has to be built with H.264: the server sends nothing else and
+disconnects a client without it. Ubuntu 24.04's `freerdp3-x11` since its
+3.33.1 security update (December 2026) is built without it (`/gfx:AVC444`
+fails with "Command line parsing failed at 'gfx'"). Check with
+`xfreerdp3 /buildconfig | grep -E 'WITH_(FFMPEG|OPENH264)=ON'`; if neither
+is on, build FreeRDP with `-DWITH_FFMPEG=ON` (or `-DWITH_OPENH264=ON`).
+
 Log in with the Linux user name and password of the user the server runs
 as. If the client offers NLA, the server declines it and continues with
 TLS, as xrdp does. A refused login gets the reason "denied", and the

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "session/desktop_session.h"
 
+#include <locale.h>
+
 #include <algorithm>
 
 namespace urdp {
@@ -78,6 +80,27 @@ std::optional<DesktopSession> parse_session_file(std::string_view name, std::str
     return d;
 }
 
+namespace {
+
+// LANG and LC_* name locales (LANGUAGE is a list of languages, not one)
+bool is_locale_variable(std::string_view name)
+{
+    return name == "LANG" || name.starts_with("LC_");
+}
+
+bool locale_exists(const std::string& value)
+{
+    if (value.empty())
+        return true;  // unset in effect
+    locale_t l = newlocale(LC_ALL_MASK, value.c_str(), static_cast<locale_t>(nullptr));
+    if (!l)
+        return false;
+    freelocale(l);
+    return true;
+}
+
+}  // namespace
+
 SessionEnvironment session_environment(const std::vector<std::string>& inherited,
                                        const std::optional<DesktopSession>& session,
                                        const std::string& wayland_display, const std::string& profile)
@@ -98,9 +121,15 @@ SessionEnvironment session_environment(const std::vector<std::string>& inherited
 
     SessionEnvironment env;
     for (const auto& e : inherited) {
-        const std::string_view name = std::string_view(e).substr(0, e.find('='));
-        if (std::find(drop.begin(), drop.end(), name) == drop.end())
-            env.shell.push_back(e);
+        const size_t eq = e.find('=');
+        const std::string_view name = std::string_view(e).substr(0, eq);
+        if (std::find(drop.begin(), drop.end(), name) != drop.end())
+            continue;
+        if (is_locale_variable(name) && eq != std::string::npos && !locale_exists(e.substr(eq + 1))) {
+            env.dropped_locales.push_back(e);
+            continue;
+        }
+        env.shell.push_back(e);
     }
     auto set = [&](const std::string& name, const std::string& v, bool activation) {
         env.shell.push_back(name + "=" + v);

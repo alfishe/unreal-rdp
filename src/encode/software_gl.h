@@ -51,6 +51,11 @@ std::unique_ptr<SoftwareCodec> make_openh264(const EncoderConfig& cfg, int width
 // Whether the library can be loaded.
 bool x264_available();
 bool openh264_available();
+// What the codec takes (measured with libx264 164 and OpenH264 2.4.1:
+// x264 refuses a side over 16384, OpenH264 a picture over 36864
+// macroblocks, H.264 level 5.2's largest frame, at any width); available:
+// its library loads.
+EncoderCaps software_caps(SoftwareKind kind);
 // Threads for one band's codec: its share of the CPUs.
 int software_threads(const EncoderConfig& cfg);
 
@@ -63,7 +68,7 @@ public:
 
     const char* name() const override;
     bool avc444() const override;
-    bool copy_in(int src_y) override;
+    bool copy_in(int src_x, int src_y) override;
     bool encode(uint32_t frame_id, uint64_t capture_ns, uint64_t copy_ns, bool keyframe) override;
     void set_aux(bool on) override;
     bool refine(uint32_t frame_id, uint64_t copy_ns) override;

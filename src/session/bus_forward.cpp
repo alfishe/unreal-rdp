@@ -51,6 +51,20 @@ bool has_owner(GDBusConnection* c, const std::string& name)
     return has;
 }
 
+// Asks the bus to start the service of `name` (D-Bus activation); true once
+// it has an owner.
+bool activate(GDBusConnection* c, const std::string& name)
+{
+    GVariant* r = g_dbus_connection_call_sync(c, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                              "org.freedesktop.DBus", "StartServiceByName",
+                                              g_variant_new("(su)", name.c_str(), 0u), G_VARIANT_TYPE("(u)"),
+                                              G_DBUS_CALL_FLAGS_NONE, 10000, nullptr, nullptr);
+    if (!r)
+        return false;
+    g_variant_unref(r);
+    return has_owner(c, name);
+}
+
 // The error a reply carries, as an error reply to `call`.
 GDBusMessage* error_reply(GDBusMessage* call, GDBusMessage* reply)
 {
@@ -85,7 +99,7 @@ bool BusForward::start(const std::string& from, const std::string& to, const std
     timeout_ms_ = timeout_ms;
     from_ = connect(from);
     to_ = from_ ? connect(to) : nullptr;
-    if (!from_ || !to_ || !has_owner(from_, name_)) {
+    if (!from_ || !to_ || !(has_owner(from_, name_) || activate(from_, name_))) {
         if (from_ && to_)
             LOG_INFO("bus forward: %s has no owner on %s, not forwarded", name_.c_str(), from.c_str());
         stop();
@@ -205,6 +219,9 @@ void BusForward::forward(GDBusMessage* msg)
                 out = g_dbus_message_new_method_reply(call->msg);
                 if (GVariant* body = g_dbus_message_get_body(reply))
                     g_dbus_message_set_body(out, body);
+                // the body's handles index the reply's descriptors
+                if (GUnixFDList* fds = g_dbus_message_get_unix_fd_list(reply))
+                    g_dbus_message_set_unix_fd_list(out, fds);
             }
             if (reply)
                 g_object_unref(reply);

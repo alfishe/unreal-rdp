@@ -185,7 +185,7 @@ bool update_activation_environment(const std::string& address,
 HeadlessShell::~HeadlessShell() { stop(); }
 
 bool HeadlessShell::start(const std::string& wayland_display, const std::string& desktop, const std::string& profile,
-                          bool secrets)
+                          SessionForwards forwards)
 {
     const std::optional<DesktopSession> session = find_desktop(desktop);
     std::string mode_arg;
@@ -205,6 +205,8 @@ bool HeadlessShell::start(const std::string& wayland_display, const std::string&
     for (char** e = environ; *e; e++)
         inherited.emplace_back(*e);
     SessionEnvironment env = session_environment(inherited, session, wayland_display, profile);
+    for (const auto& e : env.dropped_locales)
+        LOG_WARN("session environment: %s left out, no such locale here", e.c_str());
     for (const auto& [name, value] : env.activation) {
         if (name != "CHROME_CONFIG_HOME")
             continue;
@@ -300,20 +302,25 @@ bool HeadlessShell::start(const std::string& wayland_display, const std::string&
     // before anything of the session asks for it (the portal does at its
     // start): the session's bus would activate gnome-keyring, which hands
     // the work to the user's running daemon and leaves the name unowned, so
-    // every caller waits for the bus timeout (bus_forward.h)
-    if (secrets) {
-        gchar* user_bus = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
-        if (user_bus) {
-            secrets_ = std::make_unique<BusForward>();
-            if (!secrets_->start(user_bus, bus_address_, "org.freedesktop.secrets"))
-                secrets_.reset();
-            g_free(user_bus);
+    // every caller waits for the bus timeout; and the document portal, which
+    // cannot mount its file system where the user's has it (bus_forward.h)
+    gchar* user_bus = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, nullptr);
+    const auto serve = [&](bool on, const char* name, const char* what, const char* option,
+                           std::unique_ptr<BusForward>& fwd) {
+        if (!on) {
+            LOG_INFO("%s not forwarded (%s)", what, option);
+        } else if (!user_bus) {
+            LOG_INFO("no session bus of our own: the session's bus provides the %s", what);
         } else {
-            LOG_INFO("no session bus of our own: the session's bus provides the secret service");
+            fwd = std::make_unique<BusForward>();
+            if (!fwd->start(user_bus, bus_address_, name))
+                fwd.reset();
         }
-    } else {
-        LOG_INFO("secret service not forwarded (--no-secrets-forward)");
-    }
+    };
+    serve(forwards.secrets, "org.freedesktop.secrets", "secret service", "--no-secrets-forward", secrets_);
+    serve(forwards.documents, "org.freedesktop.portal.Documents", "document portal", "--no-documents-forward",
+          documents_);
+    g_free(user_bus);
 
     const uint64_t deadline = now_ns() + 30'000'000'000ULL;
     while (!name_has_owner(bus_address_, "org.gnome.Mutter.ScreenCast")) {
@@ -341,6 +348,7 @@ bool HeadlessShell::start(const std::string& wayland_display, const std::string&
 
 void HeadlessShell::stop()
 {
+    documents_.reset();
     secrets_.reset();
     if (alive_fd_ >= 0) {
         close(alive_fd_);

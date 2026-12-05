@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Encoder interface. An encoder owns one band of the desktop and produces
+// Encoder interface. An encoder owns one tile of the desktop (a band, or a
+// part of one where the band is wider than the encoder takes) and produces
 // one H.264 stream for it. Encoders are deliberately simple (constant QP,
 // no rate control of their own): the capture side decides when a frame is
 // encoded, and every encoded picture reports its timings so that decision
@@ -33,6 +34,30 @@ struct EncodedPicture
 };
 
 using PictureSink = std::function<void(EncodedPicture&&)>;
+
+// The largest picture one encoder of a backend takes (encoder_caps(),
+// encode/encoder_factory.h). The desktop is split into tiles within these
+// before any encoder is made, so a size no encoder takes never comes to a
+// failed creation and a fallback. 0: no limit.
+struct EncoderCaps
+{
+    bool available = false;  // the backend's library loads (NVENC: a session opens)
+    int max_width = 0;
+    int max_height = 0;
+    int max_macroblocks = 0;  // 16x16 blocks in one picture
+};
+
+// Within both: the smaller of each limit (0 counts as none).
+inline EncoderCaps caps_within(const EncoderCaps& a, const EncoderCaps& b)
+{
+    auto least = [](int x, int y) { return !x ? y : !y ? x : x < y ? x : y; };
+    EncoderCaps c;
+    c.available = a.available && b.available;
+    c.max_width = least(a.max_width, b.max_width);
+    c.max_height = least(a.max_height, b.max_height);
+    c.max_macroblocks = least(a.max_macroblocks, b.max_macroblocks);
+    return c;
+}
 
 struct EncoderConfig
 {
@@ -89,10 +114,11 @@ public:
     // refine()); false: AVC420 pictures only, whatever the client takes.
     virtual bool avc444() const { return false; }
 
-    // Copies rows [src_y, src_y + height) from the framebuffer bound to
-    // GL_READ_FRAMEBUFFER into a free encoder input. Blocks while every
-    // input is still being encoded. The caller flushes GL afterwards.
-    virtual bool copy_in(int src_y) = 0;
+    // Copies the tile at (src_x, src_y), width x height, from the
+    // framebuffer bound to GL_READ_FRAMEBUFFER into a free encoder input.
+    // Blocks while every input is still being encoded. The caller flushes GL
+    // afterwards.
+    virtual bool copy_in(int src_x, int src_y) = 0;
     // Starts encoding the input filled by the last copy_in(). The picture
     // is delivered to the sink from an encoder thread.
     virtual bool encode(uint32_t frame_id, uint64_t capture_ns, uint64_t copy_ns,

@@ -68,7 +68,10 @@ while read -r id w h; do
         continue
     fi
     size=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$f")
-    [ "$size" = "${w}x$h" ] || bad "surface $id is ${w}x$h, its pictures are $size"
+    # AVC444 (an auxiliary view came too): both views at the size aligned to 16
+    want=${w}x$h
+    [ -s "$work/dump/aux-$id.h264" ] && want=$(((w + 15) / 16 * 16))x$(((h + 15) / 16 * 16))
+    [ "$size" = "$want" ] || bad "surface $id is ${w}x$h, its pictures are $size (want $want)"
 done < <(sed -n 's/^surface \([0-9]*\): \([0-9]*\)x\([0-9]*\) .*/\1 \2 \3/p' "$work/probe.log")
 
 grep -a "\[error\]" "$work/server.log" && bad "errors in the server log"

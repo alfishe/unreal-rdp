@@ -124,7 +124,7 @@ std::vector<size_t> encode(EncoderConfig::Backend b, bool noise, uint32_t cap)
             return {};
         for (int f = 0; f < kFrames; f++) {
             Fb fb(kW, kH, picture(noise, f));
-            CHECK(enc->copy_in(0));
+            CHECK(enc->copy_in(0, 0));
             glFlush();
             CHECK(enc->encode(static_cast<uint32_t>(f), 0, 0, f == 0));
         }

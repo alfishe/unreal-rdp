@@ -138,11 +138,11 @@ bool Avc444SplitGl::init()
     return glGetError() == GL_NO_ERROR;
 }
 
-bool Avc444SplitGl::split(Avc444Version v, GLuint src, int src_y, int band_w, int band_h, GLuint main_tex,
+bool Avc444SplitGl::split(Avc444Version v, GLuint src, int src_x, int src_y, int band_w, int band_h, GLuint main_tex,
                           GLuint aux_tex, int width, int height)
 {
     glUseProgram(program_);
-    glUniform2i(u_origin_, 0, src_y);
+    glUniform2i(u_origin_, src_x, src_y);
     glUniform2i(u_size_, band_w, band_h);
     glUniform2i(u_aligned_, width, height);
     glUniform1i(u_v2_, v == Avc444Version::V2 ? 1 : 0);

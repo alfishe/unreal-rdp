@@ -430,7 +430,52 @@ std::unique_ptr<NvencGlEncoder> NvencGlEncoder::create(const EncoderConfig& cfg,
 NvencGlEncoder::NvencGlEncoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 NvencGlEncoder::~NvencGlEncoder() = default;
 
-bool NvencGlEncoder::copy_in(int src_y)
+EncoderCaps NvencGlEncoder::caps()
+{
+    static std::mutex mx;
+    static EncoderCaps known;
+    std::lock_guard lk(mx);
+    if (known.available)
+        return known;
+    NvencFunctions* lib = nvenc_library();
+    if (!lib)
+        return {};
+    NV_ENCODE_API_FUNCTION_LIST fl{};
+    fl.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+    if (lib->NvEncodeAPICreateInstance(&fl) != NV_ENC_SUCCESS)
+        return {};
+    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS op{};
+    op.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
+    op.deviceType = NV_ENC_DEVICE_TYPE_OPENGL;
+    op.apiVersion = NVENCAPI_VERSION;
+    void* session = nullptr;
+    const NVENCSTATUS st = fl.nvEncOpenEncodeSessionEx(&op, &session);
+    if (st != NV_ENC_SUCCESS) {
+        LOG_WARN("NVENC: no session to ask its limits (%d)", static_cast<int>(st));
+        return {};
+    }
+    auto ask = [&](NV_ENC_CAPS what) {
+        NV_ENC_CAPS_PARAM cp{};
+        cp.version = NV_ENC_CAPS_PARAM_VER;
+        cp.capsToQuery = what;
+        int v = 0;
+        return fl.nvEncGetEncodeCaps(session, NV_ENC_CODEC_H264_GUID, &cp, &v) == NV_ENC_SUCCESS ? std::max(v, 0) : 0;
+    };
+    EncoderCaps c;
+    c.available = true;
+    c.max_width = ask(NV_ENC_CAPS_WIDTH_MAX);
+    c.max_height = ask(NV_ENC_CAPS_HEIGHT_MAX);
+    c.max_macroblocks = ask(NV_ENC_CAPS_MB_NUM_MAX);
+    const int mb_per_s = ask(NV_ENC_CAPS_MB_PER_SEC_MAX);
+    const int ltr = ask(NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
+    fl.nvEncDestroyEncoder(session);
+    LOG_INFO("NVENC limits: %dx%d, %d macroblocks a picture, %d a second, %d long-term references", c.max_width,
+             c.max_height, c.max_macroblocks, mb_per_s, ltr);
+    known = c;
+    return c;
+}
+
+bool NvencGlEncoder::copy_in(int src_x, int src_y)
 {
     Impl& m = *impl_;
     m.refine_slot = -1;
@@ -451,12 +496,12 @@ bool NvencGlEncoder::copy_in(int src_y)
         glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                               GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &src);
         const Avc444Version v = m.cfg.avc444 == EncoderConfig::Avc444::V2 ? Avc444Version::V2 : Avc444Version::V1;
-        if (!src || !m.split.split(v, static_cast<GLuint>(src), src_y, m.cfg.width, m.cfg.height, s.main.tex,
-                                   s.aux.tex, m.enc_w, m.enc_h))
+        if (!src || !m.split.split(v, static_cast<GLuint>(src), src_x, src_y, m.cfg.width, m.cfg.height,
+                                   s.main.tex, s.aux.tex, m.enc_w, m.enc_h))
             return false;
     } else {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s.fbo);
-        glBlitFramebuffer(0, src_y, m.cfg.width, src_y + m.cfg.height, 0, 0, m.cfg.width,
+        glBlitFramebuffer(src_x, src_y, src_x + m.cfg.width, src_y + m.cfg.height, 0, 0, m.cfg.width,
                           m.cfg.height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         const GLenum ge = glGetError();
         if (ge != GL_NO_ERROR) {

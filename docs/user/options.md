@@ -28,6 +28,7 @@ one server per user on its own port.
 | `--bus-address ADDR` | `DBUS_SESSION_BUS_ADDRESS` | Console: the D-Bus of the console session. |
 | `--no-resize` | | Headless: the desktop keeps the size the client connected with, and the client scales it (no display control). |
 | `--no-secrets-forward` | | Headless: the session's bus starts its own secret service instead of using the user's keyring. |
+| `--no-documents-forward` | | Headless: the session's bus starts its own document portal instead of using the user's; it cannot mount its files, so sandboxed applications (snaps) cannot open files. |
 | `--render-node PATH` | `/dev/dri/renderD128` | The GPU render node for import and encoding. |
 
 One connection is active at a time. A headless desktop outlives its
@@ -53,7 +54,7 @@ the server's environment sets it.
 | `--refresh HZ` | 60 | The virtual monitor's refresh and frame rate for clients that do not ask for one. urdpc asks for its display's rate. At most `--fps`. |
 | `--keep-rate-limit` | | Headless: keep the compositor's own frame rate limit at the monitor refresh. It drops frames that come a little early, so fewer frames than the refresh rate are sent. |
 | `--settle MS` | 4 | Time the compositor's drawing gets before a frame is read, on GPU drivers that give nothing to wait on (NVIDIA). |
-| `--bands N` | 2 | Horizontal bands per frame, one encoder session each, encoded in parallel. 2 uses both NVENC engines of GPUs that have two. |
+| `--bands N` | 2 | Horizontal bands per frame, one encoder session each, encoded in parallel. 2 uses both NVENC engines of GPUs that have two. At least N: a desktop larger than the encoder takes (a GTX 980 Ti's NVENC: 4096 wide) gets more bands and tiles side by side by itself. |
 | `--qp N` | 23 | Constant H.264 QP: lower is finer and takes more bits. When the server's balancing caps the bitrate, QP is the floor. |
 | `--preset N` | 1 | NVENC preset P1 (fastest) to P7. |
 | `--depth N` | 2 | Pictures in each encoder at once. |

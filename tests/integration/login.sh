@@ -94,7 +94,8 @@ refused()
 start_server test --pam-confdir "$work/pam" --pam-service urdp-test
 ok right "$me" right-pw
 grep -q "user $me logged in" "$slog" || bad "right: not logged"
-grep -q "client offers TLS, using TLS$" "$slog" || bad "right: security not logged"
+# the probe offers NLA too (as mstsc does) and gets TLS
+grep -q "client offers TLS\(+NLA[^,]*\)\?, using TLS$" "$slog" || bad "right: security not logged"
 ok domain "WORKSTATION\\$me" right-pw
 refused wrong "$me" wrong-pw "wrong user name or password"
 refused prefix "$me" right "wrong user name or password"

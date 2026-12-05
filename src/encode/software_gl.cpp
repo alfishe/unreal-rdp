@@ -219,7 +219,20 @@ const char* SoftwareGlEncoder::name() const { return impl_->name.c_str(); }
 bool SoftwareGlEncoder::avc444() const { return impl_->avc444; }
 void SoftwareGlEncoder::set_aux(bool on) { impl_->aux_on = on; }
 
-bool SoftwareGlEncoder::copy_in(int src_y)
+EncoderCaps software_caps(SoftwareKind kind)
+{
+    EncoderCaps c;
+    if (kind == SoftwareKind::X264) {
+        c.available = x264_available();
+        c.max_width = c.max_height = 16384;
+    } else {
+        c.available = openh264_available();
+        c.max_macroblocks = 36864;
+    }
+    return c;
+}
+
+bool SoftwareGlEncoder::copy_in(int src_x, int src_y)
 {
     Impl& m = *impl_;
     const int idx = m.next_slot;
@@ -233,8 +246,8 @@ bool SoftwareGlEncoder::copy_in(int src_y)
                                           GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &src);
     // the main view is the same in both versions
     const Avc444Version v = m.cfg.avc444 == EncoderConfig::Avc444::V1 ? Avc444Version::V1 : Avc444Version::V2;
-    if (!src || !m.split.split(v, static_cast<GLuint>(src), src_y, m.cfg.width, m.cfg.height, s.main, s.aux,
-                               m.enc_w, m.enc_h))
+    if (!src || !m.split.split(v, static_cast<GLuint>(src), src_x, src_y, m.cfg.width, m.cfg.height, s.main,
+                               s.aux, m.enc_w, m.enc_h))
         return false;
     // the views into the mapped buffer, without waiting for them here (the
     // auxiliary one always with AVC444: refine() may want it later)

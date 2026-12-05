@@ -174,7 +174,8 @@ void Pipeline::on_format(int width, int height)
     keyframe_ = true;
     width_ = width;
     height_ = height;
-    bands_ = split_bands(height, cfg_.bands);
+    // bands, and tiles of them where a band is larger than the encoders take
+    bands_ = split_tiles(width, height, cfg_.bands, encoder_caps(cfg_.encoder.backend));
 
     glGenFramebuffers(1, &read_fbo_);
     glGenTextures(1, &hold_tex_);
@@ -199,11 +200,12 @@ bool Pipeline::make_encoders()
     const int width = width_, height = height_;
     for (size_t i = 0; i < bands_.size(); i++) {
         EncoderConfig ec = cfg_.encoder;
-        ec.width = width;
+        ec.width = bands_[i].width;
         ec.height = bands_[i].height;
         ec.band = static_cast<int>(i);
         ec.bands = static_cast<int>(bands_.size());
-        ec.max_bitrate = band_bitrate(cfg_.encoder.max_bitrate, bands_[i].height, height);
+        // the cap's share by area
+        ec.max_bitrate = band_bitrate(cfg_.encoder.max_bitrate, bands_[i].width * bands_[i].height, width * height);
         auto enc = create_encoder(ec, [this](EncodedPicture&& p) { on_picture(std::move(p)); });
         if (!enc) {
             LOG_WARN("cannot create an encoder for band %zu", i);
@@ -218,8 +220,13 @@ bool Pipeline::make_encoders()
         std::lock_guard lk(mx_);
         band_count_ = bands_.size();
     }
-    LOG_INFO("renderer %s, %dx%d in %zu bands", egl_.renderer().c_str(), width, height,
-             bands_.size());
+    LOG_INFO("renderer %s, %dx%d in %zu tiles%s", egl_.renderer().c_str(), width, height, bands_.size(),
+             std::any_of(bands_.begin(), bands_.end(), [&](const Band& b) { return b.width != width; })
+                 ? " (bands wider than the encoders take split)"
+                 : "");
+    for (size_t i = 0; i < bands_.size(); i++)
+        LOG_INFO("tile %zu: %dx%d at %d,%d, %s", i, bands_[i].width, bands_[i].height, bands_[i].x, bands_[i].y,
+                 encoders_[i]->name());
     if (h_.on_layout)
         h_.on_layout(width, height, bands_);
     return true;
@@ -357,7 +364,7 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     const uint64_t copy_ns = now_ns();
     for (size_t i = 0; i < encoders_.size(); i++) {
-        if (!encoders_[i]->copy_in(bands_[i].y))
+        if (!encoders_[i]->copy_in(bands_[i].x, bands_[i].y))
             return;
     }
     wait_for_gpu_copies();

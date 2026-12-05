@@ -96,3 +96,10 @@ urdpc SERVER:3390
 
 Or use any RDP client: mstsc, Windows App, or FreeRDP
 (`xfreerdp3 /v:SERVER:3390 /u:USER /gfx:AVC444`).
+
+FreeRDP has to be built with H.264: the server sends nothing else and
+disconnects a client without it. Ubuntu 24.04's `freerdp3-x11` since its
+3.33.1 security update (December 2026) is built without it (`/gfx:AVC444`
+fails with "Command line parsing failed at 'gfx'"). Check with
+`xfreerdp3 /buildconfig | grep -E 'WITH_(FFMPEG|OPENH264)=ON'`; if neither
+is on, build FreeRDP with `-DWITH_FFMPEG=ON` (or `-DWITH_OPENH264=ON`).

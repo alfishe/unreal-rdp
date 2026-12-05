@@ -26,8 +26,10 @@ namespace {
 
 constexpr int kW = 1024;
 constexpr int kH = 64;          // the band
-constexpr int kSrcY = 32;       // where the band starts in the framebuffer
-constexpr int kFbH = kH + 64;   // rows around the band: another color
+constexpr int kSrcX = 128;      // where the band (a tile) starts in the framebuffer
+constexpr int kSrcY = 32;
+constexpr int kFbW = kW + 256;  // columns and rows around it: another color
+constexpr int kFbH = kH + 64;
 const char* const kColors[] = {"000000", "ffffff", "cacaca", "777777", "00fbfe", "ff0000", "00ff00", "0000ff"};
 constexpr int kSkip = 77;
 
@@ -70,14 +72,15 @@ std::string run(const std::string& cmd)
 // Encodes the bars in the mode; the stream, or empty without NVENC.
 std::vector<uint8_t> encode(EncoderConfig::Color mode)
 {
-    std::vector<uint8_t> rgba(static_cast<size_t>(kW) * kFbH * 4);
+    std::vector<uint8_t> rgba(static_cast<size_t>(kFbW) * kFbH * 4);
     for (int y = 0; y < kFbH; y++)
-        for (int x = 0; x < kW; x++) {
-            uint8_t* px = &rgba[(static_cast<size_t>(y) * kW + x) * 4];
-            const bool band = y >= kSrcY && y < kSrcY + kH;
+        for (int x = 0; x < kFbW; x++) {
+            uint8_t* px = &rgba[(static_cast<size_t>(y) * kFbW + x) * 4];
+            const bool band = y >= kSrcY && y < kSrcY + kH && x >= kSrcX && x < kSrcX + kW;
             // the band's lower half has the bars the other way round: a picture
             // upside down is caught
-            const int bar = y < kSrcY + kH / 2 ? x / (kW / 8) : 7 - x / (kW / 8);
+            const int bx = x - kSrcX;
+            const int bar = !band ? 0 : y < kSrcY + kH / 2 ? bx / (kW / 8) : 7 - bx / (kW / 8);
             const char* c = band ? kColors[bar] : "ff00ff";
             for (int k = 0; k < 3; k++)
                 px[k] = static_cast<uint8_t>(std::stoi(std::string(c + 2 * k, 2), nullptr, 16));
@@ -90,7 +93,7 @@ std::vector<uint8_t> encode(EncoderConfig::Color mode)
     // a mutable texture with the default sampling state, as the compositor's
     // buffers imported through EGLImage are (one level, minification asking
     // for mipmaps: incomplete for sampling)
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kW, kFbH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kFbW, kFbH, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     glBindTexture(GL_TEXTURE_2D, 0);
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
@@ -113,7 +116,7 @@ std::vector<uint8_t> encode(EncoderConfig::Color mode)
             cv.notify_all();
         });
         if (enc) {
-            CHECK(enc->copy_in(kSrcY));
+            CHECK(enc->copy_in(kSrcX, kSrcY));
             glFlush();
             CHECK(enc->encode(1, 0, 0, true));
             std::unique_lock lk(mx);
