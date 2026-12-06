@@ -330,11 +330,21 @@ void test_caps()
             e.height = h;
             return NvencGlEncoder::create(e, [](EncodedPicture&&) {}) != nullptr;
         };
-        CHECK(nvenc(nv.max_width, 64));
-        CHECK(!nvenc(nv.max_width + 16, 64));
-        CHECK(nvenc(64, nv.max_height));
-        CHECK(!nvenc(64, nv.max_height + 16));
-        std::printf("NVENC limits: %dx%d, %d macroblocks\n", nv.max_width, nv.max_height, nv.max_macroblocks);
+        // the other side at the smallest it takes (in 16 pixel steps, as tiles are)
+        const int narrow = std::max(64, (nv.min_width + 15) / 16 * 16);
+        const int low = std::max(64, (nv.min_height + 15) / 16 * 16);
+        CHECK(nvenc(nv.max_width, low));
+        CHECK(!nvenc(nv.max_width + 16, low));
+        CHECK(nvenc(narrow, nv.max_height));
+        CHECK(!nvenc(narrow, nv.max_height + 16));
+        // the smallest: taken, one less refused
+        CHECK(nv.min_width > 0 && nv.min_height > 0);
+        CHECK(nvenc(nv.min_width, nv.min_height));
+        CHECK(!nvenc(nv.min_width - 1, low) && !nvenc(narrow, nv.min_height - 1));
+        // every NVENC GPU has an engine; drivers since SDK 12 say how many
+        CHECK(nv.engines >= 1);
+        std::printf("NVENC limits: %dx%d, %d macroblocks, %dx%d at least, %d engine(s)\n", nv.max_width,
+                    nv.max_height, nv.max_macroblocks, nv.min_width, nv.min_height, nv.engines);
     } else {
         std::printf("NVENC: none, its limits not checked\n");
     }
@@ -349,13 +359,19 @@ void test_caps()
             CHECK(any.max_height && any.max_height <= c.max_height);
         if (c.max_macroblocks)
             CHECK(any.max_macroblocks && any.max_macroblocks <= c.max_macroblocks);
+        CHECK(any.min_width >= c.min_width && any.min_height >= c.min_height);
     }
+    // software knows no engine count: the bands follow NVENC's where it is
+    CHECK_EQ(software_caps(SoftwareKind::X264).engines, 0);
+    CHECK_EQ(any.engines, nv.available ? nv.engines : 0);
     setenv("URDP_TEST_ENCODER_CAPS", "1920x1080", 1);
     const EncoderCaps narrow = encoder_caps(EncoderConfig::Backend::Auto);
     unsetenv("URDP_TEST_ENCODER_CAPS");
     CHECK_EQ(narrow.max_width, 1920);
     CHECK_EQ(narrow.max_height, 1080);
     CHECK_EQ(narrow.max_macroblocks, any.max_macroblocks);
+    CHECK(narrow.min_width == any.min_width && narrow.min_height == any.min_height);
+    CHECK_EQ(narrow.engines, any.engines);
 }
 
 void test_factory()

@@ -77,7 +77,8 @@ void usage(const char* prog)
                  "                       early: fewer frames than the refresh rate)\n"
                  "  --settle MS          time the compositor's drawing gets before a frame is\n"
                  "                       read, if the GPU driver gives nothing to wait on (4)\n"
-                 "  --bands N            encoder bands, one encoder session each (2)\n"
+                 "  --bands N            encoder bands, one encoder session each (one per\n"
+                 "                       encoder engine the GPU has, 2 if it does not say)\n"
                  "  --qp N               constant H.264 QP (23); under a bitrate cap the finest\n"
                  "                       QP (harder pictures coarser, to the cap)\n"
                  "  --preset N           NVENC preset P1..P7 (1)\n"
@@ -312,7 +313,7 @@ int main(int argc, char** argv)
         }
     }
     if (cfg.cert_file.empty() || cfg.key_file.empty() || (session != "console" && session != "headless") ||
-        cfg.max_fps < 1 || cfg.refresh_hz < 1 || cfg.bands < 1 || cfg.encoder.depth < 1 || cfg.encoder.depth > 8) {
+        cfg.max_fps < 1 || cfg.refresh_hz < 1 || cfg.bands < 0 || cfg.encoder.depth < 1 || cfg.encoder.depth > 8) {
         usage(argv[0]);
         return 2;
     }

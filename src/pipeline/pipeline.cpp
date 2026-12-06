@@ -174,8 +174,10 @@ void Pipeline::on_format(int width, int height)
     keyframe_ = true;
     width_ = width;
     height_ = height;
-    // bands, and tiles of them where a band is larger than the encoders take
-    bands_ = split_tiles(width, height, cfg_.bands, encoder_caps(cfg_.encoder.backend));
+    // bands (one per encoder engine unless asked), and tiles of them where a
+    // band is larger than the encoders take
+    const EncoderCaps caps = encoder_caps(cfg_.encoder.backend);
+    bands_ = split_tiles(width, height, cfg_.bands > 0 ? cfg_.bands : default_bands(caps), caps);
 
     glGenFramebuffers(1, &read_fbo_);
     glGenTextures(1, &hold_tex_);

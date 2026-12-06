@@ -58,7 +58,7 @@ struct ServerConfig
     int refresh_hz = 60;
     uint64_t settle_ns = 4'000'000;  // see PipeWireStream::Config
     bool lift_rate_limit = true;     // see PipeWireStream::Config
-    int bands = 2;
+    int bands = 0;  // 0: one per encoder engine (default_bands())
     EncoderConfig encoder;
 };
 

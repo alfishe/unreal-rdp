@@ -35,19 +35,26 @@ struct EncodedPicture
 
 using PictureSink = std::function<void(EncodedPicture&&)>;
 
-// The largest picture one encoder of a backend takes (encoder_caps(),
-// encode/encoder_factory.h). The desktop is split into tiles within these
-// before any encoder is made, so a size no encoder takes never comes to a
-// failed creation and a fallback. 0: no limit.
+// The largest and smallest picture one encoder of a backend takes
+// (encoder_caps(), encode/encoder_factory.h). The desktop is split into
+// tiles within these before any encoder is made, so a size no encoder takes
+// never comes to a failed creation and a fallback. 0: no limit.
 struct EncoderCaps
 {
     bool available = false;  // the backend's library loads (NVENC: a session opens)
     int max_width = 0;
     int max_height = 0;
     int max_macroblocks = 0;  // 16x16 blocks in one picture
+    // NVENC since Turing: 145x49 for H.264 (Maxwell took 33x17)
+    int min_width = 0;
+    int min_height = 0;
+    // encoder engines that work in parallel (NVENC: 1 on an RTX 5060 Ti, 2
+    // on a GTX 980 Ti); 0: not known (software)
+    int engines = 0;
 };
 
-// Within both: the smaller of each limit (0 counts as none).
+// Within both: the smaller of each largest, the larger of each smallest, the
+// fewer engines (0 counts as none).
 inline EncoderCaps caps_within(const EncoderCaps& a, const EncoderCaps& b)
 {
     auto least = [](int x, int y) { return !x ? y : !y ? x : x < y ? x : y; };
@@ -56,6 +63,9 @@ inline EncoderCaps caps_within(const EncoderCaps& a, const EncoderCaps& b)
     c.max_width = least(a.max_width, b.max_width);
     c.max_height = least(a.max_height, b.max_height);
     c.max_macroblocks = least(a.max_macroblocks, b.max_macroblocks);
+    c.min_width = a.min_width > b.min_width ? a.min_width : b.min_width;
+    c.min_height = a.min_height > b.min_height ? a.min_height : b.min_height;
+    c.engines = least(a.engines, b.engines);
     return c;
 }
 

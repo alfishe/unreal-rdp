@@ -64,7 +64,7 @@ public:
         bool virtual_monitor = false;  // see PipeWireStream::Config
         bool lift_rate_limit = true;   // see PipeWireStream::Config
         uint64_t settle_ns = 4'000'000;  // see PipeWireStream::Config
-        int bands = 2;
+        int bands = 0;  // 0: default_bands() of the encoders
         EncoderConfig encoder;  // width/height/band are filled per band
     };
 

@@ -466,11 +466,15 @@ EncoderCaps NvencGlEncoder::caps()
     c.max_width = ask(NV_ENC_CAPS_WIDTH_MAX);
     c.max_height = ask(NV_ENC_CAPS_HEIGHT_MAX);
     c.max_macroblocks = ask(NV_ENC_CAPS_MB_NUM_MAX);
+    c.min_width = ask(NV_ENC_CAPS_WIDTH_MIN);
+    c.min_height = ask(NV_ENC_CAPS_HEIGHT_MIN);
+    c.engines = ask(NV_ENC_CAPS_NUM_ENCODER_ENGINES);
     const int mb_per_s = ask(NV_ENC_CAPS_MB_PER_SEC_MAX);
     const int ltr = ask(NV_ENC_CAPS_NUM_MAX_LTR_FRAMES);
     fl.nvEncDestroyEncoder(session);
-    LOG_INFO("NVENC limits: %dx%d, %d macroblocks a picture, %d a second, %d long-term references", c.max_width,
-             c.max_height, c.max_macroblocks, mb_per_s, ltr);
+    LOG_INFO("NVENC limits: %dx%d, %d macroblocks a picture, %d a second, %d long-term references, %dx%d at least, "
+             "%d engine(s)",
+             c.max_width, c.max_height, c.max_macroblocks, mb_per_s, ltr, c.min_width, c.min_height, c.engines);
     known = c;
     return c;
 }

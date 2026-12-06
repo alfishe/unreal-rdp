@@ -3,6 +3,7 @@
 #include "pipeline/band_layout.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 using urdp::band_bitrate;
@@ -11,18 +12,25 @@ using urdp::EncoderCaps;
 using urdp::split_bands;
 using urdp::split_tiles;
 
-static EncoderCaps caps(int w, int h, int mbs)
+static EncoderCaps caps(int w, int h, int mbs, int min_w = 0, int min_h = 0, int engines = 0)
 {
     EncoderCaps c;
+    c.engines = engines;
     c.available = true;
     c.max_width = w;
     c.max_height = h;
     c.max_macroblocks = mbs;
+    c.min_width = min_w;
+    c.min_height = min_h;
     return c;
 }
 
-// the tiles cover the desktop once, each within the caps, in rows of
-// tiles of one height left to right, at least `bands` rows where there is room
+// NVENC H.264 since Turing (an RTX 5060 Ti's: one engine)
+static const EncoderCaps kNvenc = caps(4096, 4096, 65536, 145, 49, 1);
+
+// the tiles cover the desktop once, each within the caps (none below the
+// smallest where the desktop is not), in rows of tiles of one height left
+// to right, at least `bands` rows where there is room
 static void check_tiles(int width, int height, int bands, const EncoderCaps& c)
 {
     const auto tiles = split_tiles(width, height, bands, c);
@@ -39,6 +47,10 @@ static void check_tiles(int width, int height, int bands, const EncoderCaps& c)
             CHECK(t.height <= c.max_height);
         if (c.max_macroblocks)
             CHECK(((t.width + 15) / 16) * ((t.height + 15) / 16) <= c.max_macroblocks);
+        if (width >= c.min_width)
+            CHECK(t.width >= c.min_width);
+        if (height >= c.min_height)
+            CHECK(t.height >= c.min_height);
         if (t.y != last_y)
             rows++, last_y = t.y;
         area += static_cast<long long>(t.width) * t.height;
@@ -50,7 +62,8 @@ static void check_tiles(int width, int height, int bands, const EncoderCaps& c)
             const Band &a = tiles[i], &b = tiles[j];
             CHECK(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
         }
-    CHECK(rows >= std::min(bands, height / 16));
+    const int step = std::max(16, (c.min_height + 15) / 16 * 16);
+    CHECK(rows >= std::min(bands, std::max(1, height / step)));
 }
 
 static void check_covers(int height, int count)
@@ -114,12 +127,43 @@ int main()
     // x264's 16384
     CHECK_EQ(split_tiles(16400, 64, 1, caps(16384, 16384, 0)).size(), 2u);
     CHECK(split_tiles(0, 100, 2, EncoderCaps{}).empty());
-    for (int w : {640, 1000, 1920, 2560, 3840, 4112, 5120, 7680, 8192})
-        for (int h : {480, 1080, 1117, 2160, 2880, 4320})
-            for (int n : {1, 2, 3})
+    // the smallest picture: many bands asked, as many as stay 49 rows high
+    // (16 of 64 in 1080); a small desktop, fewer bands; a narrow one, whole
+    t = split_tiles(1920, 1080, 32, kNvenc);
+    CHECK_EQ(t.size(), 16u);
+    for (const Band& b : t)
+        CHECK(b.height >= 49);
+    CHECK_EQ(split_tiles(200, 200, 8, kNvenc).size(), 3u);
+    CHECK_EQ(split_tiles(100, 40, 2, kNvenc).size(), 1u);  // smaller than any tile may be: one
+    // the smallest and the largest at odds (4 macroblocks a picture, 145
+    // wide): the smallest holds, tiles over the largest (the encoder fails)
+    t = split_tiles(400, 64, 1, caps(0, 0, 4, 145, 49));
+    CHECK_EQ(t.size(), 2u);
+    for (const Band& b : t)
+        CHECK(b.width >= 145 && b.height >= 49);
+    // both ways: the larger smallest, the smaller largest
+    for (const auto& [a, b] : {std::pair{caps(16384, 16384, 0), kNvenc}, std::pair{kNvenc, caps(16384, 16384, 0)}}) {
+        const EncoderCaps w = urdp::caps_within(a, b);
+        CHECK(w.available && w.max_width == 4096 && w.max_height == 4096 && w.max_macroblocks == 65536);
+        CHECK(w.min_width == 145 && w.min_height == 49);
+        CHECK_EQ(w.engines, 1);  // software knows no count: NVENC's
+    }
+    CHECK_EQ(urdp::caps_within(caps(0, 0, 0, 0, 0, 3), caps(0, 0, 0, 0, 0, 2)).engines, 2);
+    CHECK_EQ(urdp::caps_within(caps(0, 0, 0, 0, 0, 2), caps(0, 0, 0, 0, 0, 3)).engines, 2);
+
+    // a band per engine: one engine, a 4K desktop in one tile (two would
+    // only share it); unknown: 2
+    CHECK_EQ(urdp::default_bands(kNvenc), 1);
+    CHECK_EQ(urdp::default_bands(caps(4096, 4096, 65536, 145, 49, 3)), 3);
+    CHECK_EQ(urdp::default_bands(caps(0, 0, 0)), 2);
+    CHECK_EQ(split_tiles(3840, 2160, urdp::default_bands(kNvenc), kNvenc).size(), 1u);
+    CHECK_EQ(split_tiles(7680, 2160, urdp::default_bands(kNvenc), kNvenc).size(), 2u);  // wider than 4096
+    for (int w : {200, 640, 1000, 1920, 2560, 3840, 4112, 5120, 7680, 8192})
+        for (int h : {100, 200, 480, 1080, 1117, 2160, 2880, 4320})
+            for (int n : {1, 2, 3, 8, 32})
                 for (const EncoderCaps& c : {EncoderCaps{}, caps(4096, 4096, 0), caps(4096, 4096, 36864),
                                              caps(0, 0, 36864), caps(16384, 16384, 0), caps(1920, 1080, 0),
-                                             caps(2048, 2048, 8192)})
+                                             caps(2048, 2048, 8192), kNvenc, caps(0, 0, 0, 33, 17)})
                     check_tiles(w, h, n, c);
 
     // a cap split by rows; no cap stays none; the shares add up

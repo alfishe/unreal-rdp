@@ -53,7 +53,11 @@ std::vector<Band> split_tiles(int width, int height, int bands, const EncoderCap
     if (width <= 0 || height <= 0)
         return {};
     auto at_least = [](int size, int max) { return max > 0 ? (size + max - 1) / max : 1; };
-    const int max_rows = std::max(1, height / 16), max_cols = std::max(1, width / 16);
+    // no tile below the encoders' smallest picture: as many rows (columns)
+    // as there are 16 pixel steps of at least that size
+    auto step = [](int min) { return std::max(16, (min + 15) / 16 * 16); };
+    const int max_rows = std::max(1, height / step(caps.min_height));
+    const int max_cols = std::max(1, width / step(caps.min_width));
     int rows = std::clamp(std::max(bands, at_least(height, caps.max_height)), 1, max_rows);
     int cols = std::clamp(at_least(width, caps.max_width), 1, max_cols);
     for (;;) {

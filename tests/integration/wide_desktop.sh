@@ -9,6 +9,9 @@
 #   2. 3840x2160, AVC420 (the encoder's own copy of each tile), with
 #      URDP_TEST_ENCODER_CAPS=1920x1080: limits below the desktop on any
 #      GPU, four tiles at least.
+#   3. 3840x2160, AVC420, the server's limits (NVENC only): a band per encoder
+#      engine the server's "NVENC limits" names, no more (more sessions would
+#      only share the engines).
 # Each surface's stream (--dump-h264) decodes at the surface's size (AVC444:
 # aligned to 16, as both views are encoded).
 # Checks per connection: the client got pictures; its surfaces (urdpc-probe's
@@ -127,6 +130,13 @@ fi
 run narrow 3840x2160 1920 1080 off URDP_TEST_ENCODER_CAPS=1920x1080
 [ "$(wc -l <"$work/narrow.surfaces")" -ge 4 ]
 check $? "narrow: at least four tiles"
+
+if [ "$nvenc" = yes ]; then
+    engines=$(grep -aoE "[0-9]+ engine\(s\)" "$work/wide-server.log" | tail -1 | cut -d' ' -f1)
+    run fits 3840x2160 4096 4096 off
+    [ -n "$engines" ] && [ "$engines" -ge 1 ] && [ "$(wc -l <"$work/fits.surfaces")" -eq "$engines" ]
+    check $? "fits: a band per NVENC engine ($(wc -l <"$work/fits.surfaces") for ${engines:-?})"
+fi
 
 if [ $fail -ne 0 ]; then
     grep -ahE "tile|limits|encoder|NVENC|desktop|\[error\]" "$work"/*-server.log | tail -30

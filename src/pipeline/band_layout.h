@@ -30,10 +30,20 @@ std::vector<Band> split_bands(int height, int count);
 // columns as it takes for every tile to be within caps (the encoders'
 // limits: encoder_caps()); split with split_bands() along both sides.
 // Row by row, left to right. More rows come first where a picture has too
-// many macroblocks (a band keeps the desktop's width while it can). Empty
-// for an empty desktop; tiles over caps only where 16 pixel tiles would
-// not do (logged by the caller as the encoders fail).
+// many macroblocks (a band keeps the desktop's width while it can). No tile
+// is smaller than the caps' smallest picture where the desktop is not:
+// fewer bands than asked then. Empty for an empty desktop; tiles over caps
+// only where 16 pixel tiles would not do (logged by the caller as the
+// encoders fail).
 std::vector<Band> split_tiles(int width, int height, int bands, const EncoderCaps& caps);
+
+// Bands when none are asked for: one per encoder engine (more sessions on
+// one engine only share it, and take sessions a GPU has few of), 2 where the
+// count is not known (software encoders: two threads' worth of work).
+inline int default_bands(const EncoderCaps& caps)
+{
+    return caps.engines > 0 ? caps.engines : 2;
+}
 
 // A band's share of a bitrate cap for the whole picture: by its rows. 0
 // stays 0 (no cap).

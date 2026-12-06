@@ -58,7 +58,7 @@ fences instead).
 | Option | Default | Effect |
 |---|---|---|
 | `--encoder KIND` | auto | `auto`: NVENC if the GPU has it, else x264, else OpenH264 (software); `nvenc`, `x264`, `openh264`: that one or none |
-| `--bands N` | 2 | the frame is split into N horizontal bands, one encoder session each, encoded in parallel |
+| `--bands N` | one per NVENC engine (2 if not known) | the frame is split into N horizontal bands, one encoder session each, encoded in parallel |
 | `--qp N` | 23 | constant quantizer: lower is sharper and more bits |
 | `--cursor MODE` | metadata | the pointer goes apart and the client draws it (no frame per pointer move); `embedded` draws it into the video |
 | `--h264-color MODE` | bt709-full | see Colors |
@@ -68,6 +68,51 @@ fences instead).
 
 All encoder libraries are loaded at run time (NVIDIA's driver,
 `libx264.so.164`, `libopenh264.so.7`): none is needed to build or to run.
+
+### NVENC engines per GPU
+
+The server asks the driver how many NVENC engines the GPU has
+(`NV_ENC_CAPS_NUM_ENCODER_ENGINES`, in its "NVENC limits" log line) and
+gives each a band; more sessions on one engine only share it. AVC444
+takes two encodes a frame: about half the AVC420 frame rate per engine.
+Measured end to end (`tests/bench/max_fps.sh`, a full screen animation,
+240 Hz virtual monitor):
+
+| GPU | Engines | AVC420 1080p / 1440p / 4K | AVC444 1080p / 1440p / 4K |
+|---|---|---|---|
+| GTX 980 Ti | 2 | 141 / 141 / 132 fps (at a 144 Hz monitor) | not measured |
+| RTX 5060 Ti | 1 | 213 / 218 / 140 fps | 212 / 165 / 72 fps |
+
+Desktop GPUs from the GTX 980 Ti on, after NVIDIA's [Video Encode and
+Decode GPU Support Matrix](https://developer.nvidia.com/video-encode-and-decode-gpu-support-matrix-new)
+(read 2026-12-05). "Sessions" is the matrix's limit of concurrent
+encode sessions for the whole system; each connection takes one per band.
+The GeForce driver 580 tested here allowed 8, not 12.
+
+| GPU | Architecture | NVENC | Engines | Sessions | AV1 |
+|---|---|---|---|---|---|
+| GTX 980 Ti, GTX Titan X (Maxwell) | Maxwell 2nd gen | 5th gen | 2 | 12 | no |
+| GTX 960 Ti / 970 / 980 | Maxwell 2nd gen | 5th gen | 2 | 12 | no |
+| GTX 950 / 960 | Maxwell 2nd gen | 5th gen | 1 | 12 | no |
+| GTX 1080 Ti, 1080, 1070 / 1070 Ti, Titan X / Titan Xp (Pascal) | Pascal | 6th gen | 2 | 12 | no |
+| GTX 1060, 1050 / 1050 Ti | Pascal | 6th gen | 1 | 12 | no |
+| GT 1030 | Pascal | none | 0 | 0 | no |
+| Titan V | Volta | 6th gen | 3 | 12 | no |
+| GTX 1630, 1650 (GDDR5, some GDDR6) | Turing | 6th gen | 1 | 12 | no |
+| GTX 1650 (other GDDR6) / 1650 SUPER, 1660 / 1660 Ti / 1660 SUPER | Turing | 7th gen | 1 | 12 | no |
+| RTX 2060 / 2060 SUPER / 2070 / 2070 SUPER / 2080 / 2080 SUPER / 2080 Ti, Titan RTX | Turing | 7th gen | 1 | 12 | no |
+| RTX 3050 / 3060 / 3060 Ti / 3070 / 3070 Ti / 3080 / 3080 Ti / 3090 / 3090 Ti | Ampere | 7th gen | 1 | 12 | no |
+| RTX 4060 / 4060 Ti / 4070 / 4070 SUPER | Ada Lovelace | 8th gen | 1 | 12 | yes |
+| RTX 4070 Ti / 4070 Ti SUPER / 4080 / 4080 SUPER / 4090 | Ada Lovelace | 8th gen | 2 | 12 | yes |
+| RTX 5050 / 5060 / 5060 Ti / 5070 | Blackwell | 9th gen | 1 | 12 | yes |
+| RTX 5070 Ti / 5080 | Blackwell | 9th gen | 2 | 12 | yes |
+| RTX 5090 | Blackwell | 9th gen | 3 | 12 | yes |
+| RTX A6000 | Ampere | 7th gen | 1 | unrestricted | no |
+| RTX 6000 Ada Generation | Ada Lovelace | 8th gen | 3 | unrestricted | yes |
+| RTX PRO 6000 Blackwell (Workstation, Max-Q, Server Edition) | Blackwell | 9th gen | 4 | unrestricted | yes |
+
+The server sends H.264 only (what RDP's graphics pipeline carries); every
+GPU above with an engine encodes H.264 4:2:0, which AVC444 is built from.
 
 ### Software encoders
 
@@ -109,7 +154,8 @@ Things on the host that change encode time:
 - **Other encoder sessions on the same GPU.** NVENC is shared: another
   unreal-rdp, a game streamer or a recorder turns 5 ms encodes into
   5..20 ms (the `encode p95` grows first). GeForce drivers also cap the
-  number of concurrent sessions; each connection takes `--bands`.
+  number of concurrent sessions (see NVENC engines per GPU); each
+  connection takes one per band.
   ```sh
   nvidia-smi --query-gpu=encoder.stats.sessionCount,encoder.stats.averageFps,encoder.stats.averageLatency --format=csv
   nvidia-smi encodersessions
@@ -240,7 +286,7 @@ server's `[qoe]` line shows the same from the server's side
 
 | Situation | Server |
 |---|---|
-| LAN, desktop and video (default) | `--fps 144 --bands 2 --qp 23` |
+| LAN, desktop and video (default) | `--fps 144 --qp 23` (a band per NVENC engine) |
 | 60 Hz client displays only | `--fps 60` (less encoder time when content draws faster) |
 | slow link | `--qp 28..32`, `--fps 30..60` |
 | sharp text/pixel art matters more than bitrate | `--qp 16..20` |

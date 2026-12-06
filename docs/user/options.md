@@ -54,7 +54,7 @@ the server's environment sets it.
 | `--refresh HZ` | 60 | The virtual monitor's refresh and frame rate for clients that do not ask for one. urdpc asks for its display's rate. At most `--fps`. |
 | `--keep-rate-limit` | | Headless: keep the compositor's own frame rate limit at the monitor refresh. It drops frames that come a little early, so fewer frames than the refresh rate are sent. |
 | `--settle MS` | 4 | Time the compositor's drawing gets before a frame is read, on GPU drivers that give nothing to wait on (NVIDIA). |
-| `--bands N` | 2 | Horizontal bands per frame, one encoder session each, encoded in parallel. 2 uses both NVENC engines of GPUs that have two. At least N: a desktop larger than the encoder takes (a GTX 980 Ti's NVENC: 4096 wide) gets more bands and tiles side by side by itself. |
+| `--bands N` | one per NVENC engine (2 if not known) | Horizontal bands per frame, one encoder session each, encoded in parallel. The default gives each NVENC engine of the GPU a band (1 on most GeForce cards, 2 on a GTX 980 Ti or an RTX 5080, 3 on an RTX 5090; the table in [tuning/video.md](tuning/video.md#nvenc-engines-per-gpu)); more bands than engines only share them. At least N: a desktop larger than the encoder takes (a GTX 980 Ti's NVENC: 4096 wide) gets more bands and tiles side by side by itself. |
 | `--qp N` | 23 | Constant H.264 QP: lower is finer and takes more bits. When the server's balancing caps the bitrate, QP is the floor. |
 | `--preset N` | 1 | NVENC preset P1 (fastest) to P7. |
 | `--depth N` | 2 | Pictures in each encoder at once. |
