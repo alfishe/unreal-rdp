@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -53,6 +54,18 @@ public:
     // of the stream is known.
     bool start(const Config& cfg, std::function<void()> on_closed);
     void stop();
+
+    // A session outliving its connection (the server keeps a headless
+    // session's virtual monitor for the next one): release() turns the
+    // clipboard off and drops the connection's callbacks; rebind() gives
+    // the next connection's. The clipboard's signals are subscribed in
+    // start() only if Config had both callbacks: rebind() replaces them.
+    void release();
+    void rebind(std::function<void(const std::vector<std::string>& mimes, bool ours)> on_selection_owner,
+                std::function<void(const std::string& mime, uint32_t serial)> on_selection_transfer,
+                std::function<void()> on_closed);
+    // The compositor closed the session (not our stop()): it cannot be used again.
+    bool closed() const { return closed_; }
     uint32_t pipewire_node() const { return node_id_; }
 
     // Input; callable from any thread, nothing waits for replies.
@@ -81,7 +94,18 @@ private:
     std::string sc_path_;
     std::string stream_path_;
     std::atomic<uint32_t> node_id_{0};
-    std::function<void()> on_closed_;
+    std::function<void()> on_closed_;  // and cfg_'s callbacks: under handlers_mx_
+    mutable std::mutex handlers_mx_;
+    // the desktop's clipboard owner as last announced (also while no
+    // connection is bound: the next one starts from it); under handlers_mx_
+    std::vector<std::string> owner_mimes_;
+    bool owner_ours_ = false;
+    bool owner_known_ = false;
+    // EnableClipboard done in the compositor: mutter 46 refuses a second one
+    std::atomic<bool> rd_clipboard_on_{false};
+    void refuse(uint32_t serial);
+    void unset_selection();
+    std::atomic<bool> closed_{false};
     bool started_ = false;
     std::atomic<bool> stopping_{false};  // our own Stop: the Closed signal is expected
     Config cfg_;

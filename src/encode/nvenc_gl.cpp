@@ -3,7 +3,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
+#include <utility>
 
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
@@ -449,11 +455,33 @@ EncoderCaps NvencGlEncoder::caps()
     op.deviceType = NV_ENC_DEVICE_TYPE_OPENGL;
     op.apiVersion = NVENCAPI_VERSION;
     void* session = nullptr;
-    const NVENCSTATUS st = fl.nvEncOpenEncodeSessionEx(&op, &session);
-    if (st != NV_ENC_SUCCESS) {
-        LOG_WARN("NVENC: no session to ask its limits (%d)", static_cast<int>(st));
-        return {};
+    // NVENC refused the session now and then at a session's start (2026-12-05,
+    // RTX 5060 Ti: 2, NV_ENC_ERR_UNSUPPORTED_DEVICE, the next start fine);
+    // without its limits the engine count is unknown and a 4K desktop gets two
+    // bands where the GPU has one engine. Asked again, 0.1-0.4 s apart; a
+    // failure is not kept (the next desktop asks again).
+    // URDP_TEST_NVENC_CAPS_FAIL=N: the first N sessions refused (tests).
+    static int test_refusals = [] {
+        const char* v = std::getenv("URDP_TEST_NVENC_CAPS_FAIL");
+        return v ? std::atoi(v) : 0;
+    }();
+    NVENCSTATUS st = NV_ENC_ERR_GENERIC;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100 << (attempt - 1)));
+        if (test_refusals > 0) {
+            test_refusals--;
+            st = NV_ENC_ERR_UNSUPPORTED_DEVICE;
+        } else {
+            st = fl.nvEncOpenEncodeSessionEx(&op, &session);
+        }
+        if (st == NV_ENC_SUCCESS)
+            break;
+        LOG_WARN("NVENC: no session to ask its limits (%d)%s", static_cast<int>(st),
+                 attempt < 3 ? ", asked again" : "");
     }
+    if (st != NV_ENC_SUCCESS)
+        return {};
     auto ask = [&](NV_ENC_CAPS what) {
         NV_ENC_CAPS_PARAM cp{};
         cp.version = NV_ENC_CAPS_PARAM_VER;
@@ -614,8 +642,36 @@ bool NvencGlEncoder::refine(uint32_t frame_id, uint64_t copy_ns)
     return true;
 }
 
+namespace {
+
+// Tests (tests/integration/encoder_shortage.sh): URDP_TEST_NVENC_ENCODE_FAIL=
+// FROM[:COUNT] fails NVENC's pictures from the FROM-th (counted from 1 over
+// the process) on, COUNT of them (0 or none: all), as NVENC out of memory
+// mid-stream.
+bool test_encode_fails()
+{
+    static const std::pair<long, long> range = [] {
+        const char* v = std::getenv("URDP_TEST_NVENC_ENCODE_FAIL");
+        long from = 0, count = 0;
+        if (v)
+            std::sscanf(v, "%ld:%ld", &from, &count);
+        return std::make_pair(from, count);
+    }();
+    static std::atomic<long> pictures{0};
+    if (range.first <= 0)
+        return false;
+    const long n = ++pictures;
+    return n >= range.first && (range.second <= 0 || n < range.first + range.second);
+}
+
+}  // namespace
+
 bool NvencGlEncoder::Impl::submit(View& v, bool key, bool intra, uint32_t ltr, uint32_t frame_id)
 {
+    if (test_encode_fails()) {
+        LOG_ERR("band %d: nvEncEncodePicture failed 10 (URDP_TEST_NVENC_ENCODE_FAIL)", cfg.band);
+        return false;
+    }
     void* session = enc;
     NV_ENC_MAP_INPUT_RESOURCE map{};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;

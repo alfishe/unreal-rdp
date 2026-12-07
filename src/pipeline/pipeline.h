@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 #include "capture/egl_context.h"
@@ -132,6 +133,9 @@ private:
     bool make_encoders();
     void retry_encoders();
     int encoder_retry_ms_ = 0;  // PipeWire thread
+    void encode_failed(uint32_t frame_id);
+    int encode_failures_ = 0;  // pictures failed in a row, PipeWire thread
+    bool no_nvenc_ = false;    // encoders made without NVENC until the size changes
     void log_stats(uint64_t now);
 
     Config cfg_;
@@ -193,6 +197,7 @@ private:
     std::map<uint64_t, Partial> partial_;
     std::map<uint64_t, EncodedFrame> ready_;
     size_t band_count_ = 0;
+    std::set<uint32_t> dropped_;  // frames an encoder failed: their other bands' pictures dropped
 
     // stats, under mx_
     struct Stat

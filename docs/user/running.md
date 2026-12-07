@@ -68,6 +68,9 @@ urdpc -u USER HOST:3390
 urdpc --stats HOST:3390      # frame rate, bitrate, sound queue every second
 ```
 
+Windows App on macOS gets AVC420 (4:2:0 colour): it advertises AVC444 but
+decodes only the luma view (`--no-client-quirks` in [options.md](options.md)).
+
 FreeRDP has to be built with H.264: the server sends nothing else and
 disconnects a client without it. Ubuntu 24.04's `freerdp3-x11` since its
 3.33.1 security update (December 2026) is built without it (`/gfx:AVC444`

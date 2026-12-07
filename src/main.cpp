@@ -43,6 +43,8 @@ void usage(const char* prog)
                  "                       connected with, the client scales (no display control)\n"
                  "  --no-audio           headless: no sound output, the client gets no sound\n"
                  "  --no-clipboard       no clipboard between the desktop and the client\n"
+                 "  --no-client-quirks   send every client what it advertises, also where it\n"
+                 "                       is known not to decode it (A/B tests)\n"
                  "  --no-secrets-forward headless: the session's bus starts its own secret\n"
                  "                       service instead of using the user's keyring\n"
                  "  --no-documents-forward headless: the session's bus starts its own document\n"
@@ -132,7 +134,7 @@ int main(int argc, char** argv)
     int audio_quantum = 256;
     enum { kCert = 1000, kKey, kNoAuth, kBus, kRenderNode, kSession, kConnector, kBind, kCursor, kDesktop, kSettle, kNoResize, kPamService, kPamConfdir, kNoAudio, kAudioBlock, kAudioQuantum,
     kAudioCodec,
-    kAudioBitrate, kKeepRateLimit, kNoSecretsForward, kNoDocumentsForward, kRefresh, kNoClipboard, kClipCache, kH264Color, kAvc444, kAvc444Split,
+    kAudioBitrate, kKeepRateLimit, kNoSecretsForward, kNoDocumentsForward, kRefresh, kNoClipboard, kNoClientQuirks, kClipCache, kH264Color, kAvc444, kAvc444Split,
     kAvc444Adaptive, kEncoder };
     static const option opts[] = {
         {"port", required_argument, nullptr, 'p'},
@@ -148,6 +150,7 @@ int main(int argc, char** argv)
         {"no-resize", no_argument, nullptr, kNoResize},
         {"no-audio", no_argument, nullptr, kNoAudio},
         {"no-clipboard", no_argument, nullptr, kNoClipboard},
+        {"no-client-quirks", no_argument, nullptr, kNoClientQuirks},
         {"no-secrets-forward", no_argument, nullptr, kNoSecretsForward},
         {"no-documents-forward", no_argument, nullptr, kNoDocumentsForward},
         {"clip-cache", required_argument, nullptr, kClipCache},
@@ -190,6 +193,7 @@ int main(int argc, char** argv)
         case kNoResize: cfg.display_control = false; break;
         case kNoAudio: audio = false; break;
         case kNoClipboard: cfg.clipboard = false; break;
+        case kNoClientQuirks: cfg.client_quirks = false; break;
         case kNoSecretsForward: forwards.secrets = false; break;
         case kNoDocumentsForward: forwards.documents = false; break;
         case kClipCache: cfg.clip_cache_dir = optarg; break;

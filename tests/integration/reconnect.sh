@@ -8,6 +8,10 @@
 # connection that leaves its virtual monitor behind gives the next client a
 # second, empty monitor beside it, while the panel and the windows stay on
 # the first one.
+# The three connections ask for the same desktop (size and refresh): the
+# virtual monitor is made once and taken over by each next connection
+# (apps redraw when it goes and comes back). A fourth at another size gets
+# a monitor of its own size in its place.
 #
 # Needs: an NVIDIA GPU, gnome-shell, gdbus and urdpc-probe from
 # unreal-rdp-client.
@@ -44,6 +48,8 @@ bus=$(grep -aoE "bus unix:path=[^ ]+" "$work/server.log" | tail -1 | cut -c5-)
 state=$(DBUS_SESSION_BUS_ADDRESS=$bus gdbus call --session -d org.gnome.Mutter.DisplayConfig \
     -o /org/gnome/Mutter/DisplayConfig -m org.gnome.Mutter.DisplayConfig.GetCurrentState)
 wait "$cl"
+# another size: a monitor of that size instead of the kept one
+"$probe" -s 1920x1080 -t 3 127.0.0.1:"$port" >"$work/client4.log" 2>&1
 kill -TERM "$srv"
 for _ in $(seq 1 40); do kill -0 "$srv" 2>/dev/null || break; sleep 0.5; done
 fail=0
@@ -69,6 +75,22 @@ if [ "$most" -ne 1 ]; then
     echo "FAIL: a connection's monitor came up beside the previous one"
     fail=1
 fi
+# made once for the three alike, again for the fourth
+added=$(grep -ac "Added virtual monitor" "$work/server.log")
+taken=$(grep -ac "taken over from the previous connection" "$work/server.log")
+echo "virtual monitors made: $added, taken over: $taken"
+if [ "$added" -ne 2 ] || [ "$taken" -ne 2 ]; then
+    echo "FAIL: want 2 made (the first connection, the fourth at another size) and 2 taken over"
+    fail=1
+fi
+if ! grep -aq "1920x1080" "$work/client4.log" || grep -aq "surface [0-9]*: 1280x720" "$work/client4.log"; then
+    echo "FAIL: the fourth connection did not get a 1920x1080 desktop"
+    grep -aE "surface|desktop" "$work/client4.log" | head -5
+    fail=1
+fi
+for i in 1 2 3 4; do
+    grep -aq "surface [0-9]*:" "$work/client$i.log" || { echo "FAIL: connection $i got no surface"; fail=1; }
+done
 if grep -aq "\[error\]" "$work/server.log"; then
     echo "FAIL: errors in the server log"
     fail=1

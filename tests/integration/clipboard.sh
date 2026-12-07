@@ -191,6 +191,44 @@ c2d files "x-special/gnome-copied-files" "$d/beside.txt" "$o/gnome" &&
     { head -1 "$o/gnome" | grep -qx copy && ok "files client->desktop as gnome-copied-files" ||
         bad "gnome-copied-files: $(head -c 80 "$o/gnome")"; }
 
+
+# --- the client empties its clipboard, then the desktop copies ---
+# Giving our offer up used to be DisableClipboard + EnableClipboard; mutter
+# 46 refuses the second and drops its owner-changed handler, so the
+# clipboard was dead for the rest of the connection: the desktop's next
+# copy never reached the client. (When our offer goes, mutter's clipboard
+# manager may own a copy of its text: an announcement of its own.)
+n=$((n + 1))
+"$probe" -s 1280x720 -t 16 --clip-put "text:$d/text2.txt" --clip-clear-after 4 127.0.0.1:"$port" \
+    >"$work/probe$n.log" 2>&1 &
+pc=$!
+if wait_for "$work/probe$n.log" "clip: ready" 20; then
+    sleep 1
+    peer get 30 "text/plain;charset=utf-8" "$o/before-clear" >"$work/peer$n.log" 2>&1 &&
+        same "clear: the client's text before it empties its clipboard" "$d/text2.txt" "$o/before-clear"
+    if wait_for "$work/probe$n.log" "clip: cleared" 10; then
+        sleep 2
+        before=$(grep -ac "clip: remote has" "$work/probe$n.log")
+        peer put 8 "text/plain;charset=utf-8" "$d/text1.txt" >"$work/peer$n-put.log" 2>&1 &
+        pp=$!
+        got=0
+        for _ in $(seq 1 24); do
+            [ "$(grep -ac "clip: remote has.* text" "$work/probe$n.log")" -gt 0 ] &&
+                [ "$(grep -ac "clip: remote has" "$work/probe$n.log")" -gt "$before" ] && { got=1; break; }
+            sleep 0.25
+        done
+        kill "$pp" 2>/dev/null
+        wait "$pp" 2>/dev/null
+        [ "$got" -eq 1 ] && ok "clear: the desktop's copy after the client emptied its clipboard reached it" ||
+            bad "clear: the desktop's copy after the client emptied its clipboard never reached it"
+    else
+        bad "clear: the client did not empty its clipboard"
+    fi
+else
+    bad "clear: the client has no clipboard"
+fi
+wait "$pc" 2>/dev/null
+
 stop_server
 left=$(find "$work/cache" -mindepth 1 2>/dev/null | wc -l)
 [ "$left" -eq 0 ] && ok "cache directory empty after the server" || bad "$left entries left in the cache directory"

@@ -188,8 +188,14 @@ bool MutterSession::start(const Config& cfg, std::function<void()> on_closed)
                 if (self->stopping_)
                     return;
                 LOG_WARN("compositor closed the remote desktop session");
-                if (self->on_closed_)
-                    self->on_closed_();
+                self->closed_ = true;
+                std::function<void()> f;
+                {
+                    std::lock_guard lk(self->handlers_mx_);
+                    f = self->on_closed_;
+                }
+                if (f)
+                    f();
             },
             this, nullptr);
 
@@ -200,14 +206,26 @@ bool MutterSession::start(const Config& cfg, std::function<void()> on_closed)
                 [](GDBusConnection*, const char*, const char*, const char*, const char*, GVariant* params,
                    gpointer user) {
                     auto* self = static_cast<MutterSession*>(user);
-                    if (!self->clipboard_ || !g_variant_is_of_type(params, G_VARIANT_TYPE("(a{sv})")))
+                    if (!g_variant_is_of_type(params, G_VARIANT_TYPE("(a{sv})")))
                         return;
                     GVariant* dict = g_variant_get_child_value(params, 0);
                     gboolean ours = FALSE;
                     g_variant_lookup(dict, "session-is-owner", "b", &ours);
                     const auto mimes = mime_types_of(dict);
                     g_variant_unref(dict);
-                    self->cfg_.on_selection_owner(mimes, ours);
+                    std::function<void(const std::vector<std::string>&, bool)> f;
+                    {
+                        // the owner also between connections: the next
+                        // one's clipboard starts from it
+                        std::lock_guard lk(self->handlers_mx_);
+                        self->owner_mimes_ = mimes;
+                        self->owner_ours_ = ours;
+                        self->owner_known_ = true;
+                        if (self->clipboard_)
+                            f = self->cfg_.on_selection_owner;
+                    }
+                    if (f)
+                        f(mimes, ours);
                 },
                 this, nullptr);
             g_dbus_connection_signal_subscribe(
@@ -216,12 +234,21 @@ bool MutterSession::start(const Config& cfg, std::function<void()> on_closed)
                 [](GDBusConnection*, const char*, const char*, const char*, const char*, GVariant* params,
                    gpointer user) {
                     auto* self = static_cast<MutterSession*>(user);
-                    if (!self->clipboard_ || !g_variant_is_of_type(params, G_VARIANT_TYPE("(su)")))
+                    if (!g_variant_is_of_type(params, G_VARIANT_TYPE("(su)")))
                         return;
                     const char* mime = nullptr;
                     guint32 serial = 0;
                     g_variant_get(params, "(&su)", &mime, &serial);
-                    self->cfg_.on_selection_transfer(mime ? mime : "", serial);
+                    std::function<void(const std::string&, uint32_t)> f;
+                    {
+                        std::lock_guard lk(self->handlers_mx_);
+                        if (self->clipboard_)
+                            f = self->cfg_.on_selection_transfer;
+                    }
+                    if (f)
+                        f(mime ? mime : "", serial);
+                    else
+                        self->refuse(serial);  // no client: a paste gets nothing at once, not after a timeout
                 },
                 this, nullptr);
         }
@@ -300,6 +327,69 @@ bool MutterSession::start(const Config& cfg, std::function<void()> on_closed)
     return true;
 }
 
+void MutterSession::release()
+{
+    // The clipboard stays on in the compositor: mutter 46 never enables it
+    // again once disabled ("Already enabled": DisableClipboard leaves its
+    // flag set but drops the owner-changed handler). Our side goes off:
+    // pastes from the session are refused until the next connection.
+    {
+        std::lock_guard lk(handlers_mx_);
+        clipboard_ = false;
+    }
+    rebind(nullptr, nullptr, nullptr);
+    // the client's clipboard goes with it (as DisableClipboard did)
+    if (bus_ && started_ && rd_clipboard_on_)
+        unset_selection();
+}
+
+void MutterSession::unset_selection()
+{
+    // SetSelection without mime-types gives our offer up (if the desktop
+    // holds one). Not Disable + EnableClipboard: mutter 46 refuses the
+    // second ("Already enabled") and drops its owner-changed handler: the
+    // clipboard was dead for the rest of the connection.
+    GVariantBuilder opts;
+    g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
+    GVariant* r =
+        call(bus_, kRdName, rd_path_.c_str(), kRdSessionIface, "SetSelection", g_variant_new("(a{sv})", &opts), nullptr);
+    if (r)
+        g_variant_unref(r);
+}
+
+void MutterSession::refuse(uint32_t serial)
+{
+    GError* err = nullptr;
+    GUnixFDList* fds = nullptr;
+    GVariant* r = g_dbus_connection_call_with_unix_fd_list_sync(
+        bus_, kRdName, rd_path_.c_str(), kRdSessionIface, "SelectionWrite", g_variant_new("(u)", serial),
+        G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, 10000, nullptr, &fds, nullptr, &err);
+    if (!r) {
+        if (err)
+            g_error_free(err);
+        if (fds)
+            g_object_unref(fds);
+        return;
+    }
+    const int fd = take_fd(r, fds);
+    if (fd >= 0)
+        close(fd);
+    r = call(bus_, kRdName, rd_path_.c_str(), kRdSessionIface, "SelectionWriteDone",
+             g_variant_new("(ub)", serial, FALSE), nullptr);
+    if (r)
+        g_variant_unref(r);
+}
+
+void MutterSession::rebind(std::function<void(const std::vector<std::string>& mimes, bool ours)> on_selection_owner,
+                           std::function<void(const std::string& mime, uint32_t serial)> on_selection_transfer,
+                           std::function<void()> on_closed)
+{
+    std::lock_guard lk(handlers_mx_);
+    cfg_.on_selection_owner = std::move(on_selection_owner);
+    cfg_.on_selection_transfer = std::move(on_selection_transfer);
+    on_closed_ = std::move(on_closed);
+}
+
 void MutterSession::stop()
 {
     stopping_ = true;
@@ -369,8 +459,30 @@ void MutterSession::axis_discrete(int axis, int steps)
 
 bool MutterSession::enable_clipboard()
 {
-    if (!bus_ || !started_ || !cfg_.on_selection_owner)
-        return false;
+    {
+        std::lock_guard lk(handlers_mx_);
+        if (!bus_ || !started_ || !cfg_.on_selection_owner)
+            return false;
+    }
+    if (rd_clipboard_on_) {
+        // a kept session: on in the compositor since an earlier connection;
+        // this one learns the desktop's current owner from what we saw
+        std::function<void(const std::vector<std::string>&, bool)> f;
+        std::vector<std::string> mimes;
+        bool ours = false;
+        {
+            std::lock_guard lk(handlers_mx_);
+            clipboard_ = true;
+            if (owner_known_ && !owner_mimes_.empty()) {
+                f = cfg_.on_selection_owner;
+                mimes = owner_mimes_;
+                ours = owner_ours_;
+            }
+        }
+        if (f)
+            f(mimes, ours);
+        return true;
+    }
     // before the call: the first SelectionOwnerChanged may come at once
     clipboard_ = true;
     GVariantBuilder opts;
@@ -382,6 +494,7 @@ bool MutterSession::enable_clipboard()
         return false;
     }
     g_variant_unref(r);
+    rd_clipboard_on_ = true;
     return true;
 }
 
@@ -390,19 +503,7 @@ void MutterSession::offer(const std::vector<std::string>& mimes)
     if (!clipboard_)
         return;
     if (mimes.empty()) {
-        // no call to give the clipboard up: off and on again (mutter drops
-        // the selection of a session whose clipboard goes off)
-        GVariant* r = call(bus_, kRdName, rd_path_.c_str(), kRdSessionIface, "DisableClipboard", nullptr, nullptr);
-        if (r)
-            g_variant_unref(r);
-        GVariantBuilder opts;
-        g_variant_builder_init(&opts, G_VARIANT_TYPE("a{sv}"));
-        r = call(bus_, kRdName, rd_path_.c_str(), kRdSessionIface, "EnableClipboard",
-                 g_variant_new("(a{sv})", &opts), nullptr);
-        if (r)
-            g_variant_unref(r);
-        else
-            clipboard_ = false;
+        unset_selection();
         return;
     }
     GVariantBuilder types;

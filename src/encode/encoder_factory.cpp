@@ -81,7 +81,7 @@ std::unique_ptr<Encoder> create_encoder(const EncoderConfig& cfg, PictureSink si
         return nullptr;
     }
     // each attempt gets a copy of the sink: the next one needs it
-    if (cfg.backend == B::Auto || cfg.backend == B::Nvenc) {
+    if ((cfg.backend == B::Auto && !cfg.no_nvenc) || cfg.backend == B::Nvenc) {
         if (test_fails("URDP_TEST_NVENC_FAIL", g_nvenc_calls))
             LOG_WARN("band %d: NVENC fails (URDP_TEST_NVENC_FAIL)", cfg.band);
         else if (auto e = NvencGlEncoder::create(cfg, sink))

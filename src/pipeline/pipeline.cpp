@@ -153,6 +153,8 @@ void Pipeline::on_format(int width, int height)
         return;
     }
     destroy_gl();
+    no_nvenc_ = false;  // a new size: NVENC may have memory again
+    encode_failures_ = 0;
     // changed little: about 1 byte per 1000 pixels (an unchanged 4K screen
     // is a few hundred bytes, a line typed about a kilobyte, video tens)
     motion_ = Avc444Motion(Avc444Motion::Config{
@@ -167,6 +169,7 @@ void Pipeline::on_format(int width, int height)
     {
         std::lock_guard lk(mx_);
         partial_.clear();
+        dropped_.clear();
         ready_.clear();
     }
     flow_.reset();
@@ -206,6 +209,7 @@ bool Pipeline::make_encoders()
         ec.height = bands_[i].height;
         ec.band = static_cast<int>(i);
         ec.bands = static_cast<int>(bands_.size());
+        ec.no_nvenc = no_nvenc_;
         // the cap's share by area
         ec.max_bitrate = band_bitrate(cfg_.encoder.max_bitrate, bands_[i].width * bands_[i].height, width * height);
         auto enc = create_encoder(ec, [this](EncodedPicture&& p) { on_picture(std::move(p)); });
@@ -257,6 +261,38 @@ void Pipeline::retry_encoders()
         keyframe_ = true;
         submit_held();
     });
+}
+
+// A band's encoder failed the frame (NVENC out of memory mid-stream: the GPU
+// is shared): the frame is not sent (its other bands' pictures are dropped,
+// no ack comes for it) and the next one is a key frame. Three in a row: the
+// encoders are made again, without NVENC (Auto) until the size changes.
+void Pipeline::encode_failed(uint32_t frame_id)
+{
+    {
+        std::lock_guard lk(mx_);
+        dropped_.insert(frame_id);
+        while (dropped_.size() > 64)
+            dropped_.erase(dropped_.begin());
+        partial_.erase(uint64_t{frame_id} * 2);
+        partial_.erase(uint64_t{frame_id} * 2 + 1);
+    }
+    flow_.forget(frame_id);
+    keyframe_ = true;
+    if (++encode_failures_ < 3) {
+        LOG_WARN("frame %u not encoded (%d in a row), dropped", frame_id, encode_failures_);
+        return;
+    }
+    encode_failures_ = 0;
+    if (cfg_.encoder.backend == EncoderConfig::Backend::Auto && !no_nvenc_) {
+        no_nvenc_ = true;
+        LOG_WARN("frames not encoded three times in a row: encoders made again without NVENC");
+    } else {
+        LOG_WARN("frames not encoded three times in a row: encoders made again");
+    }
+    encoders_.clear();
+    if (!make_encoders())
+        retry_encoders();
 }
 
 void Pipeline::on_frame(const PipeWireStream::Frame& f)
@@ -390,13 +426,19 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
     const bool avc444 = avc444_.load() && encoders_avc444_;
     const bool aux = avc444 && motion_.full_colour(copy_ns, last_main_bytes_.load());
     submits_++;
+    bool encoded = true;
     for (auto& e : encoders_) {
         e->set_aux(aux);
-        e->encode(id, pts_ns, copy_ns, kf);
+        encoded = e->encode(id, pts_ns, copy_ns, kf) && encoded;
     }
     // AVC444: the auxiliary views after all main ones
     for (auto& e : encoders_)
-        e->encode_aux();
+        encoded = e->encode_aux() && encoded;
+    if (!encoded) {
+        encode_failed(id);
+        return;
+    }
+    encode_failures_ = 0;
     if (avc444) {
         {
             std::lock_guard lk(mx_);
@@ -457,6 +499,8 @@ void Pipeline::on_picture(EncodedPicture&& pic)
         // bytes only)
         const bool detail = aux || pic.part == EncodedPicture::Part::Refine;
         const uint64_t key = uint64_t{pic.frame_id} * 2 + (aux ? 1 : 0);
+        if (dropped_.count(pic.frame_id))
+            return;
         Partial& p = partial_[key];
         p.frame.frame_id = pic.frame_id;
         p.frame.aux = aux;

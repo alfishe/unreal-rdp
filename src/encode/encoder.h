@@ -89,6 +89,9 @@ struct EncoderConfig
     // OpenH264 on the CPU (encode/encoder_factory.h)
     enum class Backend { Auto, Nvenc, X264, OpenH264 };
     Backend backend = Backend::Auto;
+    // Auto without NVENC: the pipeline's encoders failed pictures in a row
+    // (NVENC out of memory mid-stream, the GPU shared with others)
+    bool no_nvenc = false;
     int bands = 1;       // bands of the frame (software: each band's share of the CPUs)
     int sw_threads = 0;  // software encoder threads per band; 0: the band's share
     // The YUV the stream carries. Bt709Full is what RDP clients decode AVC with

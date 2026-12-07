@@ -99,6 +99,9 @@ private:
     // before the connection is closed (closing a socket with unread data
     // resets it, and the client loses what was still on the way)
     bool refused_ = false;
+    // the client advertises AVC444 but decodes it as AVC420 only
+    // (rdp/client_quirks.h); set at login, before the GFX caps
+    bool avc444_luma_only_ = false;
     uint64_t refused_until_ms_ = 0;
     int last_dvc_state_ = -1;
 
@@ -118,6 +121,12 @@ private:
 
     std::unique_ptr<MutterSession> mutter_;
     std::unique_ptr<Pipeline> pipeline_;
+    // what the virtual monitor was made (or resized) for, and on which
+    // desktop: the server keeps it for the next connection with this mode
+    std::string session_bus_;
+    int mode_width_ = 0, mode_height_ = 0, mode_hz_ = 0;
+    bool session_ok_ = false;                 // the pipeline started
+    std::atomic<bool> stream_failed_{false};  // its stream failed (PW thread)
 
     // layout from the pipeline (PW thread) to this thread
     struct Layout

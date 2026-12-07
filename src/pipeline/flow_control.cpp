@@ -53,6 +53,15 @@ void FlowControl::on_sent(uint32_t frame_id, uint64_t now_ns)
         }
 }
 
+void FlowControl::forget(uint32_t frame_id)
+{
+    std::lock_guard lk(mx_);
+    auto it = std::find_if(sent_.begin(), sent_.end(),
+                           [frame_id](const Sent& s) { return s.id == frame_id; });
+    if (it != sent_.end())
+        sent_.erase(it);
+}
+
 bool FlowControl::on_ack(uint32_t frame_id, uint64_t now_ns, uint64_t* rtt_ns, uint64_t* net_rtt_ns)
 {
     std::lock_guard lk(mx_);

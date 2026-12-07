@@ -59,6 +59,9 @@ public:
     // otherwise stores the frame's round trip in *rtt_ns if given.
     // *net_rtt_ns: from on_sent() to the ack, 0 if on_sent() was not called.
     bool on_ack(uint32_t frame_id, uint64_t now_ns, uint64_t* rtt_ns = nullptr, uint64_t* net_rtt_ns = nullptr);
+    // frame_id was never encoded (the encoder failed): no ack comes for it,
+    // and nothing it would cover is in flight because of it.
+    void forget(uint32_t frame_id);
     // The client stopped acknowledging (SUSPEND_FRAME_ACKNOWLEDGEMENT).
     void set_acks_suspended(bool suspended);
     // Frames sent before a reset are forgotten (new connection, resize).

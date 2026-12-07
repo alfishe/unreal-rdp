@@ -12,6 +12,9 @@
 #   3. 3840x2160, AVC420, the server's limits (NVENC only): a band per encoder
 #      engine the server's "NVENC limits" names, no more (more sessions would
 #      only share the engines).
+#   4. as 3, with NVENC refusing the limits query's first two sessions
+#      (URDP_TEST_NVENC_CAPS_FAIL=2, as seen once on an RTX 5060 Ti): the
+#      server asks again and still makes a band per engine.
 # Each surface's stream (--dump-h264) decodes at the surface's size (AVC444:
 # aligned to 16, as both views are encoded).
 # Checks per connection: the client got pictures; its surfaces (urdpc-probe's
@@ -136,6 +139,12 @@ if [ "$nvenc" = yes ]; then
     run fits 3840x2160 4096 4096 off
     [ -n "$engines" ] && [ "$engines" -ge 1 ] && [ "$(wc -l <"$work/fits.surfaces")" -eq "$engines" ]
     check $? "fits: a band per NVENC engine ($(wc -l <"$work/fits.surfaces") for ${engines:-?})"
+    run refused 3840x2160 4096 4096 off URDP_TEST_NVENC_CAPS_FAIL=2
+    [ "$(grep -ac "no session to ask its limits.*asked again" "$work/refused-server.log")" -eq 2 ] &&
+        grep -aq "NVENC limits" "$work/refused-server.log"
+    check $? "refused: the limits asked again after two refusals"
+    [ -n "$engines" ] && [ "$(wc -l <"$work/refused.surfaces")" -eq "$engines" ]
+    check $? "refused: still a band per NVENC engine ($(wc -l <"$work/refused.surfaces") for ${engines:-?})"
 fi
 
 if [ $fail -ne 0 ]; then

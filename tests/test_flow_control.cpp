@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <deque>
+#include <vector>
 
 #include "check.h"
 #include "pipeline/flow_control.h"
@@ -312,6 +313,24 @@ static void test_slow_client_gets_no_slack_frame()
     }
 }
 
+// A frame the encoder failed is never sent: forgotten, it holds no place in
+// flight (else three failed frames stopped every frame after them).
+static void test_forget()
+{
+    FlowControl fc(FlowControl::Config{});
+    const int limit = fc.limit();
+    std::vector<uint32_t> ids;
+    for (int i = 0; i < limit; i++)
+        ids.push_back(fc.on_submit(uint64_t(i + 1) * kMs));
+    CHECK(!fc.may_submit());
+    fc.forget(ids.back());
+    CHECK(fc.in_flight() == limit - 1);
+    CHECK(fc.may_submit());
+    fc.forget(12345);  // unknown: nothing
+    CHECK(fc.in_flight() == limit - 1);
+    CHECK(!fc.on_ack(ids.back(), 100 * kMs));
+}
+
 int main()
 {
     test_starts_at_minimum();
@@ -327,5 +346,6 @@ int main()
     test_fast_client_gets_the_source_rate();
     test_encode_time_is_not_a_slow_client();
     test_slow_client_gets_no_slack_frame();
+    test_forget();
     return test_result();
 }

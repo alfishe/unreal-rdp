@@ -94,6 +94,7 @@ Formats at 48 kHz stereo:
 | Option | Default | |
 |---|---|---|
 | `--no-clipboard` | | No clipboard. The channel is not offered. |
+| `--no-client-quirks` | | Every client gets what it advertises, also where it is known not to decode it (A/B tests). The one rule today: Windows App on macOS advertises AVC444 but decodes only its luma view and disconnects on the first AVC444 frame (error 0x200d), so it gets AVC420. |
 | `--clip-cache DIR` | `$XDG_CACHE_HOME/unreal-rdp/clipboard` | Where files copied on the client are kept while the desktop pastes them. |
 
 Text, HTML, RTF, images and files (with directories) are shared both ways.

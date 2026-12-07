@@ -101,7 +101,7 @@ target_include_directories(unreal-rdp PRIVATE 3rdparty/x264 3rdparty/openh264)
 
 include(CTest)
 if(BUILD_TESTING)
-  foreach(t audio_codec audio_ring avc444_motion cadence cycle_watch clip_bridge clip_formats clip_thread crash media_clock rate_lift auth band_layout desktop_session display_layout flow_control frame_pacer keymap pointer qoe_stats refresh_request)
+  foreach(t audio_codec audio_ring avc444_motion cadence cycle_watch clip_bridge clip_formats clip_thread crash media_clock rate_lift auth band_layout client_quirks desktop_session display_layout flow_control frame_pacer keymap pointer qoe_stats refresh_request)
     add_executable(test_${t} tests/test_${t}.cpp)
     target_link_libraries(test_${t} PRIVATE urdp_core)
     add_test(NAME ${t} COMMAND test_${t})

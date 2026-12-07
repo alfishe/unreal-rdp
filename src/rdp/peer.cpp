@@ -22,6 +22,7 @@
 #include <winpr/thread.h>
 
 #include "audio/media_clock.h"
+#include "rdp/client_quirks.h"
 #include "rdp/clip_channel.h"
 #include "auth/pam_auth.h"
 #include "rdp/refresh_request.h"
@@ -74,11 +75,19 @@ struct PeerCallbacks
                  freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth),
                  freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight),
                  freerdp_settings_get_bool(s, FreeRDP_SupportGraphicsPipeline) ? "yes" : "no");
+        LOG_INFO("client build %u, name %s, OS %u.%u",
+                 freerdp_settings_get_uint32(s, FreeRDP_ClientBuild),
+                 freerdp_settings_get_string(s, FreeRDP_ClientHostname)
+                     ? freerdp_settings_get_string(s, FreeRDP_ClientHostname) : "?",
+                 freerdp_settings_get_uint32(s, FreeRDP_OsMajorType),
+                 freerdp_settings_get_uint32(s, FreeRDP_OsMinorType));
         if (!freerdp_settings_get_bool(s, FreeRDP_SupportGraphicsPipeline)) {
             LOG_ERR("client does not support the graphics pipeline (RDPEGFX)");
             return FALSE;
         }
         Peer* p = peer_of(client->context);
+        p->avc444_luma_only_ = p->server_->config().client_quirks &&
+                               client_avc444_luma_only(freerdp_settings_get_uint32(s, FreeRDP_OsMajorType));
         // refused: stay connected (without a session) until the client has
         // read why, see Peer::run
         return p->authenticate() || p->refused_ ? TRUE : FALSE;
@@ -532,29 +541,8 @@ bool Peer::start_session()
         LOG_ERR("no desktop to show");
         return false;
     }
-    server_->set_active(this);
-    mutter_ = std::make_unique<MutterSession>();
-    MutterSession::Config mc;
-    mc.bus_address = bus;
-    mc.kind = cfg.stream_kind;
-    mc.connector = cfg.connector;
-    mc.cursor = cfg.cursor;
-    if (cfg.clipboard) {
-        mc.on_selection_owner = [this](const std::vector<std::string>& mimes, bool ours) {
-            clip_post([mimes, ours](ClipBridge& b) { b.desktop_owner_changed(mimes, ours); }, 0);
-        };
-        mc.on_selection_transfer = [this](const std::string& mime, uint32_t serial) {
-            if (!clip_post([mime, serial](ClipBridge& b) { b.desktop_transfer(mime, serial); }, 0))
-                LOG_WARN("clipboard: a paste of %s not answered", mime.c_str());
-        };
-    }
-    if (!mutter_->start(mc, [this] { request_disconnect(); }))
-        return false;
-
-    pipeline_ = std::make_unique<Pipeline>();
     Pipeline::Config pc;
     pc.render_node = cfg.render_node;
-    pc.node = mutter_->pipewire_node();
     pc.width = static_cast<int>(freerdp_settings_get_uint32(s, FreeRDP_DesktopWidth));
     pc.height = static_cast<int>(freerdp_settings_get_uint32(s, FreeRDP_DesktopHeight));
     {
@@ -572,6 +560,40 @@ bool Peer::start_session()
     pc.settle_ns = cfg.settle_ns;
     pc.lift_rate_limit = cfg.lift_rate_limit;
     pc.virtual_monitor = cfg.stream_kind == MutterSession::StreamKind::VirtualMonitor;
+
+    server_->set_active(this);
+    MutterSession::Config mc;
+    mc.bus_address = bus;
+    mc.kind = cfg.stream_kind;
+    mc.connector = cfg.connector;
+    mc.cursor = cfg.cursor;
+    if (cfg.clipboard) {
+        mc.on_selection_owner = [this](const std::vector<std::string>& mimes, bool ours) {
+            clip_post([mimes, ours](ClipBridge& b) { b.desktop_owner_changed(mimes, ours); }, 0);
+        };
+        mc.on_selection_transfer = [this](const std::string& mime, uint32_t serial) {
+            if (!clip_post([mime, serial](ClipBridge& b) { b.desktop_transfer(mime, serial); }, 0))
+                LOG_WARN("clipboard: a paste of %s not answered", mime.c_str());
+        };
+    }
+    session_bus_ = bus;
+    mode_width_ = pc.width;
+    mode_height_ = pc.height;
+    mode_hz_ = pc.max_fps;
+    // the previous connection's virtual monitor if it has this mode
+    if (pc.virtual_monitor)
+        mutter_ = server_->take_session(bus, pc.width, pc.height, pc.max_fps);
+    if (mutter_) {
+        LOG_INFO("virtual monitor %dx%d at %d Hz taken over from the previous connection", pc.width, pc.height,
+                 pc.max_fps);
+        mutter_->rebind(mc.on_selection_owner, mc.on_selection_transfer, [this] { request_disconnect(); });
+    } else {
+        mutter_ = std::make_unique<MutterSession>();
+        if (!mutter_->start(mc, [this] { request_disconnect(); }))
+            return false;
+    }
+    pc.node = mutter_->pipewire_node();
+    pipeline_ = std::make_unique<Pipeline>();
     pc.bands = cfg.bands;
     pc.encoder = cfg.encoder;
     pc.encoder.fps = pc.max_fps;
@@ -603,8 +625,12 @@ bool Peer::start_session()
     pointer_max_side_ =
         (freerdp_settings_get_uint32(s, FreeRDP_LargePointerFlag) & LARGE_POINTER_FLAG_384x384) ? 384 : 96;
     LOG_INFO("pointer cache %u, largest pointer %d", cache, pointer_max_side_);
-    h.on_error = [this] { request_disconnect(); };
-    return pipeline_->start(pc, std::move(h));
+    h.on_error = [this] {
+        stream_failed_ = true;
+        request_disconnect();
+    };
+    session_ok_ = pipeline_->start(pc, std::move(h));
+    return session_ok_;
 }
 
 void Peer::stop_session()
@@ -613,6 +639,13 @@ void Peer::stop_session()
     if (pipeline_)
         pipeline_->stop();
     pipeline_.reset();
+    // a headless session's monitor waits for the next connection, unless
+    // this one never streamed or its stream failed
+    if (mutter_ && session_ok_ && !stream_failed_ &&
+        server_->config().stream_kind == MutterSession::StreamKind::VirtualMonitor) {
+        mutter_->release();
+        server_->keep_session(std::move(mutter_), session_bus_, mode_width_, mode_height_, mode_hz_);
+    }
     if (mutter_)
         mutter_->stop();
     mutter_.reset();
@@ -666,6 +699,8 @@ void Peer::apply_resize()
         return;
     LOG_INFO("client asks for %dx%d", size->width, size->height);
     pipeline_->resize(size->width, size->height);
+    mode_width_ = size->width;  // what a kept monitor is compared by
+    mode_height_ = size->height;
 }
 
 UINT Peer::on_caps_advertise(const RDPGFX_CAPS_ADVERTISE_PDU* pdu)
@@ -699,12 +734,15 @@ UINT Peer::on_caps_advertise(const RDPGFX_CAPS_ADVERTISE_PDU* pdu)
                 return rc;
             // AVC444 (both versions) comes with 10.x ([MS-RDPEGFX] 2.2.3.1): a
             // client that advertises it asks for it, the server's --avc444
-            // decides whether it is used
+            // decides whether it is used; clients that decode it as AVC420
+            // only (rdp/client_quirks.h) get AVC420
             const bool avc444 = version != RDPGFX_CAPVERSION_81 &&
-                                server_->config().encoder.avc444 != EncoderConfig::Avc444::Off;
-            LOG_INFO("GFX caps version 0x%08x flags 0x%x confirmed, %s", version, cs.flags,
+                                server_->config().encoder.avc444 != EncoderConfig::Avc444::Off &&
+                                !avc444_luma_only_;
+            LOG_INFO("GFX caps version 0x%08x flags 0x%x confirmed, %s%s", version, cs.flags,
                      avc444 ? (server_->config().encoder.avc444 == EncoderConfig::Avc444::V2 ? "AVC444v2" : "AVC444")
-                            : "AVC420");
+                            : "AVC420",
+                     avc444_luma_only_ ? " (the client decodes AVC444 as luma only)" : "");
             if (pipeline_)
                 pipeline_->set_avc444(avc444);
             caps_confirmed_ = true;

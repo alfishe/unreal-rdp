@@ -21,7 +21,66 @@ Server::Server(ServerConfig cfg) : cfg_(std::move(cfg))
     stop_event_ = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 }
 
-Server::~Server() { (void)CloseHandle(stop_event_); }
+Server::~Server()
+{
+    drop_kept();
+    (void)CloseHandle(stop_event_);
+}
+
+void Server::keep_session(std::unique_ptr<MutterSession> session, const std::string& bus, int width, int height,
+                          int refresh_hz)
+{
+    if (!session)
+        return;
+    std::unique_ptr<MutterSession> old;
+    {
+        std::lock_guard lk(mx_);
+        if (!ending_ && desktop_ready_ && bus == bus_address_ && !session->closed() && width > 0 && height > 0) {
+            old = std::move(kept_);
+            kept_ = std::move(session);
+            kept_bus_ = bus;
+            kept_width_ = width;
+            kept_height_ = height;
+            kept_hz_ = refresh_hz;
+            LOG_INFO("virtual monitor %dx%d at %d Hz kept for the next connection", width, height, refresh_hz);
+        } else {
+            old = std::move(session);
+        }
+    }
+    if (old)
+        old->stop();
+}
+
+std::unique_ptr<MutterSession> Server::take_session(const std::string& bus, int width, int height, int refresh_hz)
+{
+    std::unique_ptr<MutterSession> s;
+    bool match = false;
+    {
+        std::lock_guard lk(mx_);
+        s = std::move(kept_);
+        match = s && !s->closed() && bus == kept_bus_ && width == kept_width_ && height == kept_height_ &&
+                refresh_hz == kept_hz_;
+        if (s && !match)
+            LOG_INFO("virtual monitor %dx%d at %d Hz not kept: the client asks for %dx%d at %d Hz%s", kept_width_,
+                     kept_height_, kept_hz_, width, height, refresh_hz, s->closed() ? " (closed)" : "");
+    }
+    if (match)
+        return s;
+    if (s)
+        s->stop();
+    return nullptr;
+}
+
+void Server::drop_kept()
+{
+    std::unique_ptr<MutterSession> s;
+    {
+        std::lock_guard lk(mx_);
+        s = std::move(kept_);
+    }
+    if (s)
+        s->stop();
+}
 
 void Server::stop() { (void)SetEvent(stop_event_); }
 
@@ -49,13 +108,16 @@ std::string Server::desktop_bus()
 
 void Server::end_desktop(uint32_t error_info)
 {
-    std::unique_lock lk(mx_);
-    desktop_ready_ = false;
-    if (active_) {
-        active_->request_disconnect(error_info);
-        if (!active_cleared_.wait_for(lk, std::chrono::seconds(10), [&] { return active_ == nullptr; }))
-            LOG_WARN("the connection is still shutting down, ending the desktop anyway");
+    {
+        std::unique_lock lk(mx_);
+        desktop_ready_ = false;
+        if (active_) {
+            active_->request_disconnect(error_info);
+            if (!active_cleared_.wait_for(lk, std::chrono::seconds(10), [&] { return active_ == nullptr; }))
+                LOG_WARN("the connection is still shutting down, ending the desktop anyway");
+        }
     }
+    drop_kept();  // its desktop goes
 }
 
 void Server::desktop_ready(const std::string& bus_address)
@@ -127,10 +189,16 @@ int Server::run()
         }
     }
     {
-        std::lock_guard lk(mx_);
-        if (active_)
+        std::unique_lock lk(mx_);
+        ending_ = true;
+        if (active_) {
             active_->request_disconnect();
+            // its session is stopped, not kept (ending_), before the
+            // desktop goes
+            (void)active_cleared_.wait_for(lk, std::chrono::seconds(10), [&] { return active_ == nullptr; });
+        }
     }
+    drop_kept();
     l->Close(l);
     freerdp_listener_free(l);
     WSACleanup();
