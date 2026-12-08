@@ -5,6 +5,8 @@
 // mode: BT.709 full range (what RDP clients decode) by default, the driver's
 // untagged BT.709 limited range for --h264-color nvenc, which clients show
 // washed out (black as 16, white as 235).
+// The stream's SPS also gives the picture buffer NVENC allocates: 2
+// references (video memory), not the driver's default for the level.
 //
 // Needs an NVIDIA GPU and ffmpeg/ffprobe; skips (77) without them.
 #include <chrono>
@@ -129,6 +131,60 @@ std::vector<uint8_t> encode(EncoderConfig::Color mode)
     return stream;
 }
 
+// max_num_ref_frames of the stream's first SPS (H.264 7.3.2.1.1); -1: none
+// or not parsed (scaling matrices, picture order count type 1: NVENC sends
+// neither here)
+int sps_max_num_ref_frames(const std::vector<uint8_t>& s)
+{
+    for (size_t i = 0; i + 4 < s.size(); i++) {
+        if (s[i] != 0 || s[i + 1] != 0 || s[i + 2] != 1 || (s[i + 3] & 0x1f) != 7)
+            continue;
+        std::vector<uint8_t> rbsp;  // without the emulation prevention bytes
+        for (size_t j = i + 4; j < s.size(); j++) {
+            if (j + 2 < s.size() && s[j] == 0 && s[j + 1] == 0 && s[j + 2] == 1)
+                break;
+            if (j >= i + 6 && s[j] == 3 && s[j - 1] == 0 && s[j - 2] == 0)
+                continue;
+            rbsp.push_back(s[j]);
+        }
+        size_t bit = 0;
+        auto u = [&](int n) {
+            uint32_t v = 0;
+            for (int k = 0; k < n; k++, bit++)
+                v = v << 1 | (bit / 8 < rbsp.size() ? (rbsp[bit / 8] >> (7 - bit % 8)) & 1 : 0);
+            return v;
+        };
+        auto ue = [&] {
+            int zeros = 0;
+            while (u(1) == 0 && zeros < 32)
+                zeros++;
+            return (1u << zeros) - 1 + u(zeros);
+        };
+        const uint32_t profile = u(8);
+        u(16);  // constraint flags, level
+        ue();   // seq_parameter_set_id
+        if (profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 ||
+            profile == 83 || profile == 86 || profile == 118 || profile == 128 || profile == 138 ||
+            profile == 139 || profile == 134 || profile == 135) {
+            if (ue() == 3)
+                u(1);
+            ue();
+            ue();
+            u(1);
+            if (u(1))
+                return -1;  // scaling matrices
+        }
+        ue();  // log2_max_frame_num_minus4
+        const uint32_t poc = ue();
+        if (poc == 0)
+            ue();
+        else if (poc == 1)
+            return -1;
+        return static_cast<int>(ue());
+    }
+    return -1;
+}
+
 void check_mode(EncoderConfig::Color mode, const std::vector<uint8_t>& stream)
 {
     const char* name = mode == EncoderConfig::Color::Bt709Full ? "bt709-full" : "nvenc";
@@ -143,6 +199,11 @@ void check_mode(EncoderConfig::Color mode, const std::vector<uint8_t>& stream)
     const std::string yuv = run("ffmpeg -v error -f h264 -i " + file + " -f rawvideo -");
     const std::string tags = run("ffprobe -v error -show_entries stream=pix_fmt,color_range,color_space -of csv=p=0 " + file);
     std::printf("%s: %s", name, tags.c_str());
+    // the picture buffer NVENC sizes from it (nvenc_gl.cpp): 2 references,
+    // not the driver's default for the level (16 at 4K, +250 MiB a session)
+    const int refs = sps_max_num_ref_frames(stream);
+    std::printf("%s: max_num_ref_frames %d\n", name, refs);
+    CHECK_EQ(refs, 2);
     CHECK_EQ(yuv.size(), static_cast<size_t>(kW * kH * 3 / 2));  // 8 bit 4:2:0, planar
     if (yuv.size() != static_cast<size_t>(kW * kH * 3 / 2))
         return;

@@ -40,6 +40,90 @@ NvencFunctions* nvenc_library()
     return lib;
 }
 
+// The CUDA context of NVENC's sessions: one for the process, shared.
+//
+// An NV_ENC_DEVICE_TYPE_OPENGL session makes a CUDA context of its own inside
+// the driver: 130 MiB of video memory a session (RTX 5060 Ti, driver 580),
+// whatever the picture size, and none of it can be tuned from here. Sessions
+// on one CUDA context of ours (NV_ENC_DEVICE_TYPE_CUDA, the views' textures
+// through CUDA-OpenGL interop) share it, and its limits are set down: the
+// stack each thread reserves (local memory, sized for every thread the GPU
+// can run), the device malloc heap and the printf FIFO, none of which NVENC
+// needs at that size (a kernel that needs more stack gets it at launch):
+// 76 MiB for the process instead of 130 a session.
+// URDP_AB_NVENC_DEVICE=gl: OpenGL device sessions (the driver's contexts), for A/B.
+struct CudaShared
+{
+    CudaFunctions* cu = nullptr;
+    CUcontext ctx = nullptr;
+};
+
+bool cuda_ok(CUresult r, const char* what)
+{
+    if (r != CUDA_SUCCESS)
+        LOG_ERR("NVENC: %s failed %d", what, static_cast<int>(r));
+    return r == CUDA_SUCCESS;
+}
+
+// The GL context must be current: the CUDA device is the one it renders on.
+// nullptr: no CUDA (no library, no device for the GL context) or A/B off; the
+// sessions then use the OpenGL device type.
+const CudaShared* cuda_shared()
+{
+    static std::mutex mx;
+    static CudaShared shared;
+    static bool tried = false;
+    std::lock_guard lk(mx);
+    if (tried)
+        return shared.ctx ? &shared : nullptr;
+    tried = true;
+    if (const char* e = std::getenv("URDP_AB_NVENC_DEVICE"); e && std::strcmp(e, "gl") == 0) {
+        LOG_INFO("NVENC: OpenGL device sessions (URDP_AB_NVENC_DEVICE=gl)");
+        return nullptr;
+    }
+    CudaFunctions* cu = nullptr;
+    if (cuda_load_functions(&cu, nullptr) < 0) {
+        LOG_WARN("NVENC: no libcuda.so.1, OpenGL device sessions");
+        return nullptr;
+    }
+    unsigned int n = 0;
+    CUdevice dev = 0;
+    if (!cuda_ok(cu->cuInit(0), "cuInit") ||
+        !cuda_ok(cu->cuGLGetDevices(&n, &dev, 1, CU_GL_DEVICE_LIST_ALL), "cuGLGetDevices") || n == 0) {
+        cuda_free_functions(&cu);
+        return nullptr;
+    }
+    CUcontext ctx = nullptr;
+    if (!cuda_ok(cu->cuCtxCreate(&ctx, CU_CTX_SCHED_BLOCKING_SYNC, dev), "cuCtxCreate")) {
+        cuda_free_functions(&cu);
+        return nullptr;
+    }
+    // the least each takes (a limit below it is rounded up)
+    cu->cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 0);
+    cu->cuCtxSetLimit(CU_LIMIT_MALLOC_HEAP_SIZE, 0);
+    cu->cuCtxSetLimit(CU_LIMIT_PRINTF_FIFO_SIZE, 0);
+    CUcontext popped = nullptr;
+    cu->cuCtxPopCurrent(&popped);
+    char name[128] = "?";
+    cu->cuDeviceGetName(name, sizeof name, dev);
+    LOG_INFO("NVENC: CUDA device sessions on %s, one context for the process", name);
+    shared.cu = cu;
+    shared.ctx = ctx;
+    return &shared;
+}
+
+// the shared context current on this thread for a scope
+struct CudaScope
+{
+    const CudaShared* c;
+    explicit CudaScope(const CudaShared* c) : c(c) { c->cu->cuCtxPushCurrent(c->ctx); }
+    ~CudaScope()
+    {
+        CUcontext popped = nullptr;
+        c->cu->cuCtxPopCurrent(&popped);
+    }
+};
+
 const GUID& preset_guid(int preset)
 {
     static const GUID* presets[] = {
@@ -65,6 +149,12 @@ struct NvencGlEncoder::Impl
         NV_ENC_REGISTERED_PTR reg = nullptr;
         NV_ENC_OUTPUT_PTR bitstream = nullptr;
         NV_ENC_INPUT_PTR mapped = nullptr;
+        // CUDA device sessions: the texture through interop, mapped from
+        // submit() until the slot is written again, and the CUDA array
+        // NVENC has registered (re-registered if a map gives another)
+        CUgraphicsResource cures = nullptr;
+        CUarray array = nullptr;
+        bool cu_mapped = false;
     };
 
     struct Slot
@@ -94,6 +184,7 @@ struct NvencGlEncoder::Impl
     // MMCO 4 that allows it after an IDR; ltr_fix adds it (OpenH264 rejects
     // the stream without).
     void* enc = nullptr;
+    const CudaShared* cuda = nullptr;  // CUDA device sessions; nullptr: OpenGL
     bool avc444 = false;
     int enc_w = 0, enc_h = 0;  // what is encoded: the band, aligned to 16 for AVC444
     Avc444SplitGl split;
@@ -129,6 +220,7 @@ struct NvencGlEncoder::Impl
     bool open_session(void** session);
     bool make_view(void* session, View& v);
     void free_view(void* session, View& v);
+    void unmap_view(View& v);
     bool read_view(void* session, View& v, std::vector<uint8_t>* out);
     void collect_loop();
     const char* last_error(void* session = nullptr)
@@ -142,10 +234,14 @@ bool NvencGlEncoder::Impl::open_session(void** session)
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS op{};
     op.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
     op.deviceType = NV_ENC_DEVICE_TYPE_OPENGL;  // uses the current GL context
+    if (cuda) {
+        op.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+        op.device = cuda->ctx;
+    }
     op.apiVersion = NVENCAPI_VERSION;
     NVENCSTATUS st = fl.nvEncOpenEncodeSessionEx(&op, session);
     if (st != NV_ENC_SUCCESS) {
-        LOG_ERR("nvEncOpenEncodeSessionEx(OpenGL) failed %d", static_cast<int>(st));
+        LOG_ERR("nvEncOpenEncodeSessionEx(%s) failed %d", cuda ? "CUDA" : "OpenGL", static_cast<int>(st));
         *session = nullptr;
         return false;
     }
@@ -194,6 +290,20 @@ bool NvencGlEncoder::Impl::open_session(void** session)
         // NVENC marks every picture as long-term 0, the auxiliary view
         // overwrites the main one's (tests/test_nvenc_avc444.cpp, still)
         h.maxNumRefFrames = 3;
+    } else {
+        // The picture buffer: left at 0, the driver sizes it for the level
+        // (16 pictures at 4K: +315 MiB of video memory a session, against 63
+        // with 2, measured on an RTX 5060 Ti); the guide's advice for less
+        // memory is fewer references (NVENC programming guide, Recommended
+        // NVENC Settings). Our pictures refer to the last one (P only, no
+        // B, no LTR): 2 compress within 0.5% of the driver's default at
+        // P1, P2, P5, P7 and better at P3, P4 (a scrolling 1080p sequence).
+        // URDP_AB_NVENC_REFS=N: N (0: the driver's default), for A/B.
+        static const uint32_t refs = [] {
+            const char* e = std::getenv("URDP_AB_NVENC_REFS");
+            return e ? static_cast<uint32_t>(std::max(std::atoi(e), 0)) : 2u;
+        }();
+        ec.encodeCodecConfig.h264Config.maxNumRefFrames = refs;
     }
     if (cfg.color == EncoderConfig::Color::Bt709Full || avc444) {
         // NVENC converts the RGB input with the matrix and range of these tags;
@@ -254,6 +364,14 @@ bool NvencGlEncoder::Impl::make_view(void* session, View& v)
         glTexStorage2D(target, 1, GL_RGBA8, enc_w, enc_h);
     glBindTexture(target, 0);
 
+    if (cuda) {
+        // registered with NVENC at the first submit(): a CUDA array of the
+        // texture comes with its map
+        CudaScope scope(cuda);
+        return cuda_ok(cuda->cu->cuGraphicsGLRegisterImage(&v.cures, v.tex, target,
+                                                           CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY),
+                       "cuGraphicsGLRegisterImage");
+    }
     NV_ENC_INPUT_RESOURCE_OPENGL_TEX gltex{};
     gltex.texture = v.tex;
     gltex.target = target;
@@ -275,15 +393,32 @@ bool NvencGlEncoder::Impl::make_view(void* session, View& v)
     return true;
 }
 
+// the view's input given back by NVENC (and CUDA): before it is written
+// again (copy_in) or freed; on the GL thread
+void NvencGlEncoder::Impl::unmap_view(View& v)
+{
+    if (v.mapped && enc)
+        fl.nvEncUnmapInputResource(enc, v.mapped);
+    v.mapped = nullptr;
+    if (v.cu_mapped) {
+        CudaScope scope(cuda);
+        cuda_ok(cuda->cu->cuGraphicsUnmapResources(1, &v.cures, nullptr), "cuGraphicsUnmapResources");
+        v.cu_mapped = false;
+    }
+}
+
 void NvencGlEncoder::Impl::free_view(void* session, View& v)
 {
     if (session) {
-        if (v.mapped)
-            fl.nvEncUnmapInputResource(session, v.mapped);
+        unmap_view(v);
         if (v.reg)
             fl.nvEncUnregisterResource(session, v.reg);
         if (v.bitstream)
             fl.nvEncDestroyBitstreamBuffer(session, v.bitstream);
+    }
+    if (v.cures) {
+        CudaScope scope(cuda);
+        cuda->cu->cuGraphicsUnregisterResource(v.cures);
     }
     if (v.tex)
         glDeleteTextures(1, &v.tex);
@@ -303,6 +438,7 @@ bool NvencGlEncoder::Impl::open()
     avc444 = cfg.avc444 != EncoderConfig::Avc444::Off;
     enc_w = avc444 ? (cfg.width + 15) / 16 * 16 : cfg.width;
     enc_h = avc444 ? (cfg.height + 15) / 16 * 16 : cfg.height;
+    cuda = cuda_shared();
     if (!open_session(&enc) || (avc444 && !split.init()))
         return false;
     if (avc444) {
@@ -328,10 +464,11 @@ bool NvencGlEncoder::Impl::open()
         }
     }
     collector = std::thread([this] { collect_loop(); });
-    LOG_INFO("NVENC band %d: %dx%d, P%d, qp %d%s, cap %.1f Mbit/s (0: none), depth %d, %s%s", cfg.band, enc_w, enc_h,
+    LOG_INFO("NVENC band %d: %dx%d, P%d, qp %d%s, cap %.1f Mbit/s (0: none), depth %d, %s%s%s", cfg.band, enc_w, enc_h,
              cfg.preset, cfg.qp, cfg.max_bitrate ? " at least" : "", cfg.max_bitrate / 1e6, cfg.depth,
              avc444 || cfg.color == EncoderConfig::Color::Bt709Full ? "BT.709 full range" : "driver default colors",
-             !avc444 ? "" : cfg.avc444 == EncoderConfig::Avc444::V2 ? ", AVC444v2 views" : ", AVC444 views");
+             !avc444 ? "" : cfg.avc444 == EncoderConfig::Avc444::V2 ? ", AVC444v2 views" : ", AVC444 views",
+             cuda ? ", CUDA device" : ", OpenGL device");
     return true;
 }
 
@@ -453,6 +590,11 @@ EncoderCaps NvencGlEncoder::caps()
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS op{};
     op.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
     op.deviceType = NV_ENC_DEVICE_TYPE_OPENGL;
+    if (const CudaShared* c = cuda_shared()) {
+        // the sessions' device: no context of the driver's made and dropped
+        op.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
+        op.device = c->ctx;
+    }
     op.apiVersion = NVENCAPI_VERSION;
     void* session = nullptr;
     // NVENC refused the session now and then at a session's start (2026-12-05,
@@ -518,10 +660,7 @@ bool NvencGlEncoder::copy_in(int src_x, int src_y)
         m.cv.wait(lk, [&] { return s.state == Impl::SlotState::Free; });
     }
     for (auto* v : {&s.main, &s.aux})
-        if (v->mapped) {
-            m.fl.nvEncUnmapInputResource(m.enc, v->mapped);
-            v->mapped = nullptr;
-        }
+        m.unmap_view(*v);
     if (m.avc444) {
         // straight from the framebuffer's texture into the two views
         GLint src = 0;
@@ -673,6 +812,39 @@ bool NvencGlEncoder::Impl::submit(View& v, bool key, bool intra, uint32_t ltr, u
         return false;
     }
     void* session = enc;
+    if (cuda && !v.cu_mapped) {
+        // the texture's GL work done before CUDA's (and NVENC's) use of it
+        CudaScope scope(cuda);
+        CUarray array = nullptr;
+        if (!cuda_ok(cuda->cu->cuGraphicsMapResources(1, &v.cures, nullptr), "cuGraphicsMapResources"))
+            return false;
+        v.cu_mapped = true;
+        if (!cuda_ok(cuda->cu->cuGraphicsSubResourceGetMappedArray(&array, v.cures, 0, 0),
+                     "cuGraphicsSubResourceGetMappedArray"))
+            return false;
+        if (array != v.array) {
+            if (v.reg)
+                fl.nvEncUnregisterResource(session, v.reg);
+            v.reg = nullptr;
+            NV_ENC_REGISTER_RESOURCE rr{};
+            rr.version = NV_ENC_REGISTER_RESOURCE_VER;
+            rr.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDAARRAY;
+            rr.width = static_cast<uint32_t>(enc_w);
+            rr.height = static_cast<uint32_t>(enc_h);
+            rr.pitch = avc444 ? static_cast<uint32_t>(enc_w) : static_cast<uint32_t>(enc_w) * 4;
+            rr.resourceToRegister = array;
+            rr.bufferFormat = avc444 ? NV_ENC_BUFFER_FORMAT_NV12 : NV_ENC_BUFFER_FORMAT_ABGR;
+            rr.bufferUsage = NV_ENC_INPUT_IMAGE;
+            const NVENCSTATUS rs = fl.nvEncRegisterResource(session, &rr);
+            if (rs != NV_ENC_SUCCESS) {
+                LOG_ERR("band %d: nvEncRegisterResource(CUDA array) failed %d: %s", cfg.band, static_cast<int>(rs),
+                        last_error(session));
+                return false;
+            }
+            v.reg = rr.registeredResource;
+            v.array = array;
+        }
+    }
     NV_ENC_MAP_INPUT_RESOURCE map{};
     map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
     map.registeredResource = v.reg;

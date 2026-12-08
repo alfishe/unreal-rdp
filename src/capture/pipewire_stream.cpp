@@ -85,10 +85,16 @@ struct PipeWireCallbacks
                               self->width_ == self->cfg_.width && self->height_ == self->cfg_.height);
 
         // 6: up to two wait for the drawing to settle (settle_queue.h), one
-        // is ours being used; the compositor draws into the others
+        // is ours being used; the compositor draws into the others.
+        // URDP_AB_PW_BUFFERS=N (A/B): N instead
+        static const int n_buffers = [] {
+            const char* e = std::getenv("URDP_AB_PW_BUFFERS");
+            const int n = e ? std::atoi(e) : 0;
+            return n >= 2 && n <= 16 ? n : 6;
+        }();
         params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
             &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers,
-            SPA_POD_CHOICE_RANGE_Int(6, 2, 16), SPA_PARAM_BUFFERS_dataType,
+            SPA_POD_CHOICE_RANGE_Int(n_buffers, 2, 16), SPA_PARAM_BUFFERS_dataType,
             SPA_POD_CHOICE_FLAGS_Int(1 << SPA_DATA_DmaBuf)));
         params[1] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
             &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, SPA_PARAM_META_type,

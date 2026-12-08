@@ -169,6 +169,14 @@ if(BUILD_TESTING)
   target_link_libraries(test_nvenc_color PRIVATE urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
   add_test(NAME nvenc_color COMMAND test_nvenc_color)
   set_tests_properties(nvenc_color PROPERTIES SKIP_RETURN_CODE 77)
+  # NVENC's video memory: one CUDA context for the process's sessions, its
+  # limits down; skips without NVENC or nvidia-smi
+  add_executable(test_nvenc_memory tests/test_nvenc_memory.cpp src/encode/nvenc_gl.cpp src/encode/avc444_split_gl.cpp
+                 src/capture/egl_context.cpp)
+  target_link_libraries(test_nvenc_memory PRIVATE urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
+  target_include_directories(test_nvenc_memory PRIVATE tests)
+  add_test(NAME nvenc_memory COMMAND test_nvenc_memory)
+  set_tests_properties(nvenc_memory PROPERTIES SKIP_RETURN_CODE 77)
   # AVC444: the split shader against the reference, and each encoder's
   # views (NVENC, x264, OpenH264) combined; skips without a GPU, ffmpeg or
   # any of the encoders
