@@ -143,8 +143,11 @@ pics = [int(l.split()[0]) for l in open(os.path.join(d, "dump", "frames.txt")) i
 # frame_times has every frame; frames.txt the ones with a picture, in order
 ft = {int(l.split()[0]): int(l.split()[1]) for l in open(os.path.join(d, "dump", "frame_times.txt"))}
 stamps = [ft[i] for i in pics][:len(luma)]
-# a flash: brighter than halfway between the darkest and brightest picture
-mid = (min(luma) + max(luma)) / 2 if luma else 0
+# a flash: brighter than halfway between the usual picture (the median) and
+# the brightest. Not the darkest: the session's first pictures are black, and
+# with the player's window small (a flash a tenth of the desktop) halfway from
+# black was below the desktop itself: no flash found (2 of 11 seen, flaky)
+mid = (sorted(luma)[len(luma) // 2] + max(luma)) / 2 if luma else 0
 flashes = [stamps[i] for i in range(1, len(stamps)) if luma[i] > mid and luma[i - 1] <= mid]
 
 # sound: samples and the time of each block
