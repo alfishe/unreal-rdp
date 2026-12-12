@@ -66,14 +66,22 @@ void signal_session(pid_t sid, const std::string& tag, int sig)
 
 std::string session_watch_script(const std::string& tag)
 {
-    // k SIG: every process with the tag but this shell (read is a builtin,
-    // /proc/self is this shell), then the session
-    return "{ trap '' TERM; read _ <&4; "
-           "k() { read -r me _ </proc/self/stat; for e in /proc/[0-9]*/environ; do p=${e#/proc/}; p=${p%/environ}; "
-           "[ \"$p\" != \"$me\" ] && grep -qxzF '" +
-           tag +
-           "' \"$e\" 2>/dev/null && kill -$1 \"$p\" 2>/dev/null; done; pkill -$1 -s 0; }; "
-           "k TERM; sleep 5; k KILL; } & r=$!; ";
+    // me: this shell (read is a builtin, /proc/self is this shell).
+    // k SIG: every process with the tag but this shell, then the session.
+    // o: is any process with the tag left but this shell; the SIGKILL round
+    // comes when none is or after 5 s, so a session that stops on SIGTERM
+    // does not wait for this shell. One grep reads every environment (one
+    // per process took seconds with a few thousand processes); the ones it
+    // names are checked again, as the grep and its subshell had the tag too
+    const std::string quoted = "'" + tag + "'";
+    const std::string each = "for e in $(grep -lxzF " + quoted +
+                             " /proc/[0-9]*/environ 2>/dev/null); do p=${e#/proc/}; p=${p%/environ}; "
+                             "[ \"$p\" != \"$me\" ] && grep -qxzF " +
+                             quoted + " \"$e\" 2>/dev/null && ";
+    return "{ trap '' TERM; read _ <&4; read -r me _ </proc/self/stat; "
+           "k() { " + each + "kill -$1 \"$p\" 2>/dev/null; done; pkill -$1 -s 0; }; "
+           "o() { " + each + "return 0; done; return 1; }; "
+           "k TERM; i=0; while [ $i -lt 50 ] && o; do sleep 0.1; i=$((i + 1)); done; k KILL; } & r=$!; ";
 }
 
 }  // namespace urdp

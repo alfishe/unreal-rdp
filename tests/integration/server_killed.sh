@@ -7,6 +7,10 @@
 # and what they started, also daemons in their own process group like
 # ibus-daemon) must go away. A leftover shell keeps a desktop, its
 # applications and its GPU memory alive with nobody to reach them.
+# On SIGTERM the session must stop by the server's SIGTERM, not its SIGKILL
+# five seconds later: its processes start with no signal blocked and SIGPIPE
+# not ignored (the server's own mask and dispositions survive exec), and
+# the server logs no "did not stop in 5 s of SIGTERM".
 #
 # Needs: an NVIDIA GPU and gnome-shell.
 #
@@ -42,6 +46,18 @@ for sig in TERM KILL; do
     sid=$(ps -o sid= -p "$shell" | tr -d ' ')
     sleep 3  # let the session start its daemons
     echo "SIG$sig: server $srv, display $display, session $sid with $(pgrep -s "$sid" | wc -l) processes"
+    # signals of the session's processes: none blocked (the leader and the
+    # shell), SIGPIPE (bit 12 of SigIgn) not ignored by the leader (mutter
+    # ignores it itself in the shell)
+    for p in "$sid" "$shell"; do
+        blk=$(awk '/^SigBlk:/ {print $2}' "/proc/$p/status")
+        ign=$(awk '/^SigIgn:/ {print $2}' "/proc/$p/status")
+        [ "$p" = "$shell" ] && ign=0
+        if [ $((16#$blk)) -ne 0 ] || [ $(((16#$ign >> 12) & 1)) -ne 0 ]; then
+            echo "FAIL: session process $p ($(cat "/proc/$p/comm")) starts with SigBlk $blk, SigIgn $ign"
+            fail=1
+        fi
+    done
 
     kill -"$sig" "$srv"
     wait "$srv" 2>/dev/null
@@ -55,6 +71,10 @@ for sig in TERM KILL; do
         echo "FAIL: the session is still running 15 s after SIG$sig to the server:"
         echo "$left"
         pkill -KILL -s "$sid"
+        fail=1
+    fi
+    if [ "$sig" = TERM ] && grep -a "did not stop in 5 s of SIGTERM" "$work/server-$sig.log"; then
+        echo "FAIL: the session needed the server's SIGKILL"
         fail=1
     fi
 done

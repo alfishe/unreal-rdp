@@ -29,8 +29,8 @@ void signal_session(pid_t sid, const std::string& tag, int sig);
 
 // Shell code that, put in the background in the session's script, waits
 // for end of file on fd 4 (the server's end of the pipe gone), then stops
-// the session as above: SIGTERM, 5 seconds, SIGKILL. Leaves its own pid in
-// $r.
+// the session as above: SIGTERM, then SIGKILL once the others are gone or
+// after 5 seconds. Leaves its own pid in $r.
 std::string session_watch_script(const std::string& tag);
 
 }  // namespace urdp

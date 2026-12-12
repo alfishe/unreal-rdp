@@ -230,7 +230,9 @@ bool HeadlessShell::start(const std::string& wayland_display, const std::string&
     // sees end of file and stops everything of the session (the shell, the
     // bus and what it started: some, like ibus-daemon, make their own
     // process group, some, like Chrome's crash handlers, their own session;
-    // session_procs.h).
+    // session_procs.h). The reader ignores SIGTERM (it must outlive the
+    // session's): once the shell has exited it is stopped with SIGKILL, else
+    // it stays its 5 s and the server's stop() waits for it.
     std::string script =
         "printf '%s\\n' \"$DBUS_SESSION_BUS_ADDRESS\" >&3; exec 3>&-; "
         "gnome-shell --headless --wayland --no-x11 --wayland-display=" +
@@ -238,7 +240,7 @@ bool HeadlessShell::start(const std::string& wayland_display, const std::string&
         " 4<&- & s=$!; " +
         session_watch_script(tag_) +
         "exec 4<&-; "
-        "wait $s; st=$?; kill $r 2>/dev/null; exit $st";
+        "wait $s; st=$?; kill -KILL $r 2>/dev/null; exit $st";
     char arg0[] = "dbus-run-session";
     char arg1[] = "--";
     char arg2[] = "sh";
@@ -274,6 +276,15 @@ bool HeadlessShell::start(const std::string& wayland_display, const std::string&
         return false;
     }
     if (pid_ == 0) {
+        // The server blocks SIGINT/SIGTERM/SIGUSR1 (one thread takes them
+        // with sigwait) and ignores SIGPIPE; a blocked mask and ignored
+        // signals survive exec, so without this every process of the session
+        // would ignore the SIGTERM of stop() and only die by its SIGKILL
+        // (no clean exit: sockets and data directories left behind).
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, nullptr);
+        signal(SIGPIPE, SIG_DFL);
         setsid();
         dup2(addr_fd, 3);
         dup2(watch_fd, 4);
@@ -359,13 +370,16 @@ void HeadlessShell::stop()
     // the child called setsid(): its pid is the session id
     const pid_t sid = pid_;
     bool reaped = false;
+    bool stopped = false;
     signal_session(sid, tag_, SIGTERM);
-    for (int i = 0; i < 50; i++) {
+    for (int i = 0; i < 50 && !stopped; i++) {
         reaped = reaped || waitpid(pid_, nullptr, WNOHANG) == pid_;
-        if (reaped && session_members(sid, tag_).empty())
-            break;
-        usleep(100000);
+        stopped = reaped && session_members(sid, tag_).empty();
+        if (!stopped)
+            usleep(100000);
     }
+    if (!stopped)
+        LOG_WARN("headless gnome-shell: session %d did not stop in 5 s of SIGTERM, killing it", static_cast<int>(sid));
     signal_session(sid, tag_, SIGKILL);
     if (!reaped)
         waitpid(pid_, nullptr, 0);

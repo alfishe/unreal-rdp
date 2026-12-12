@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <fstream>
@@ -178,6 +179,7 @@ void test_watcher()
     Session s = start(true);
     usleep(200000);
     CHECK(alive(s.inside) && alive(s.escaped));
+    const auto closed = std::chrono::steady_clock::now();
     close(s.watch);
     s.watch = -1;
     CHECK(gone_within(s.inside, kGone));
@@ -189,11 +191,16 @@ void test_watcher()
     const pid_t sid = s.sid;
     s.sid = -1;
     CHECK(alive(s.stranger));
-    // and the watcher itself is gone after its SIGKILL round
+    // and the watcher itself is gone after its SIGKILL round, which comes
+    // as soon as the others are gone, not after its 5 s (the server's stop()
+    // waits for the whole session)
     bool empty = false;
     for (int i = 0; i < 400 && !(empty = session_members(sid, kTag).empty()); i++)
         usleep(20000);
     CHECK(empty);
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - closed);
+    std::printf("watcher: the session gone %lld ms after the server\n", static_cast<long long>(took.count()));
+    CHECK(took.count() < 3000);
     finish(s);
 }
 
