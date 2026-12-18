@@ -13,7 +13,7 @@
 # The same with xfreerdp (FreeRDP's client, under Xvfb) when XFREERDP is set:
 # it negotiates like mstsc and Windows App (offers NLA and TLS, gets TLS).
 #
-# Needs: an NVIDIA GPU, gnome-shell, urdpc-probe from unreal-rdp-client;
+# Needs: a GPU, gnome-shell, urdpc-probe from unreal-rdp-client;
 # for xfreerdp: Xvfb (xvfb-run).
 #
 # usage: tests/integration/login.sh BUILD_DIR
@@ -22,6 +22,7 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3411), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 probe=${URDPC_PROBE:-urdpc-probe}
 xfreerdp=${XFREERDP:-}

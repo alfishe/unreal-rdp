@@ -5,6 +5,7 @@
 
 #include <freerdp/channels/channels.h>
 #include <freerdp/channels/wtsvc.h>
+#include <freerdp/error.h>
 #include <freerdp/listener.h>
 #include <winpr/ssl.h>
 #include <winpr/synch.h>
@@ -88,7 +89,9 @@ void Server::set_active(Peer* peer)
 {
     std::unique_lock lk(mx_);
     if (active_ && active_ != peer) {
-        active_->request_disconnect();
+        // with the reason: a client that connects again by itself after a
+        // loss must not take the session back
+        active_->request_disconnect(ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION);
         // Wait until the old connection has given back its compositor
         // session: until then its virtual monitor is still there, and the
         // new one would come up beside it instead of in its place.

@@ -11,7 +11,7 @@
 # copied (images: the same pixels). Then a server with --no-clipboard: the
 # client must get no clipboard channel.
 #
-# Needs: an NVIDIA GPU, gnome-shell, python3 with gi, urdpc-probe from
+# Needs: a GPU, gnome-shell, python3 with gi, urdpc-probe from
 # unreal-rdp-client.
 #
 # usage: tests/integration/clipboard.sh BUILD_DIR
@@ -19,6 +19,7 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3405), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}

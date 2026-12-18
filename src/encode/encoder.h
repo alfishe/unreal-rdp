@@ -28,6 +28,9 @@ struct EncodedPicture
     // (Encoder::refine()), a frame of its own
     enum class Part { All, Main, Aux, Refine };
     Part part = Part::All;
+    // the encoder took the picture but made nothing of it (data is not
+    // valid): told, as the frame would be waited for forever
+    bool failed = false;
     uint64_t capture_ns = 0;    // compositor timestamp, CLOCK_MONOTONIC, 0 if unknown
     uint64_t copy_ns = 0;       // when the copy into the encoder input started
     uint64_t done_ns = 0;       // when the bitstream was read back
@@ -89,9 +92,9 @@ struct EncoderConfig
     // OpenH264 on the CPU (encode/encoder_factory.h)
     enum class Backend { Auto, Nvenc, X264, OpenH264 };
     Backend backend = Backend::Auto;
-    // Auto without NVENC: the pipeline's encoders failed pictures in a row
-    // (NVENC out of memory mid-stream, the GPU shared with others)
-    bool no_nvenc = false;
+    // Auto without the hardware encoder (NVENC): the pipeline's failed
+    // pictures in a row (out of memory mid-stream, the GPU shared with others)
+    bool no_hardware = false;
     int bands = 1;       // bands of the frame (software: each band's share of the CPUs)
     int sw_threads = 0;  // software encoder threads per band; 0: the band's share
     // The YUV the stream carries. Bt709Full is what RDP clients decode AVC with
@@ -130,7 +133,7 @@ public:
     // Copies the tile at (src_x, src_y), width x height, from the
     // framebuffer bound to GL_READ_FRAMEBUFFER into a free encoder input.
     // Blocks while every input is still being encoded. The caller flushes GL
-    // afterwards.
+    // afterwards. Without an encode() the next copy_in() replaces the copy.
     virtual bool copy_in(int src_x, int src_y) = 0;
     // Starts encoding the input filled by the last copy_in(). The picture
     // is delivered to the sink from an encoder thread.

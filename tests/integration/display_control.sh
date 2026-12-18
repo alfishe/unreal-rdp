@@ -18,7 +18,7 @@
 # server running. CONTROL=1 also runs that
 # without the recovery (URDP_TEST_NO_FRAME_WATCH), where it must fail.
 #
-# Needs: an NVIDIA GPU, gnome-shell, ffprobe and urdpc-probe from
+# Needs: a GPU, gnome-shell, ffprobe and urdpc-probe from
 # unreal-rdp-client.
 #
 # usage: tests/integration/display_control.sh BUILD_DIR
@@ -26,6 +26,7 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3407), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}

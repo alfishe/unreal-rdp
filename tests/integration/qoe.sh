@@ -10,13 +10,14 @@
 # and the frames of the period. Then with no extra time (end->screen near
 # 0), and with --no-qoe: no "[qoe]" lines at all.
 #
-# Needs: an NVIDIA GPU, gnome-shell, python3 with GTK 4 (gi), urdpc-probe
+# Needs: a GPU, gnome-shell, python3 with GTK 4 (gi), urdpc-probe
 # from unreal-rdp-client.
 #
 # usage: tests/integration/qoe.sh BUILD_DIR
 # env:   URDPC_PROBE, TLS_CERT, TLS_KEY, PORT (3413), KEEP=1 keeps the work
 #        directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
@@ -60,6 +61,7 @@ run()
     "$probe" -s 1280x720 -t 18 "$@" 127.0.0.1:"$port" >"$work/$name.probe.log" 2>&1 &
     local cl=$!
     sleep 2
+    no_overview "$bus"
     DBUS_SESSION_BUS_ADDRESS=$bus WAYLAND_DISPLAY=$display GDK_BACKEND=wayland python3 "$root/tests/bench/apps/motion.py" 16 \
         >"$work/$name.app.log" 2>&1 &
     app=$!

@@ -12,7 +12,7 @@
 # PCM; a client that takes no PCM gets its codec when the server prefers
 # PCM (--audio-codec pcm: a preference, the client's formats decide).
 #
-# Needs: an NVIDIA GPU, gnome-shell, PipeWire with pipewire-pulse, paplay,
+# Needs: a GPU, gnome-shell, PipeWire with pipewire-pulse, paplay,
 # ffmpeg, python3, urdpc-probe from unreal-rdp-client.
 #
 # usage: tests/integration/audio_codecs.sh BUILD_DIR
@@ -21,6 +21,7 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3402), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}

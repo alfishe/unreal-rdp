@@ -10,7 +10,7 @@
 #   - everything of the old desktop session goes away
 #   - the server starts a new desktop, and a new connection shows it
 #
-# Needs: an NVIDIA GPU, gnome-shell, gdbus and urdpc-probe from
+# Needs: a GPU, gnome-shell, gdbus and urdpc-probe from
 # unreal-rdp-client.
 #
 # usage: tests/integration/logout.sh BUILD_DIR
@@ -18,6 +18,7 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3412), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
@@ -33,19 +34,13 @@ bad() {
     echo "FAIL: $*"
     fail=1
 }
-# the gnome-shell serving wayland display $1
-shell_of() {
-    for p in $(pgrep -x gnome-shell); do
-        tr '\0' ' ' <"/proc/$p/cmdline" | grep -qE -- "--wayland-display=$1( |\$)" && echo "$p"
-    done | head -1
-}
 
 "$build/unreal-rdp" --session headless --bind 127.0.0.1 --port "$port" \
     --cert "$cert" --key "$key" --insecure-no-auth >"$work/server.log" 2>&1 &
 srv=$!
 for _ in $(seq 1 60); do grep -q listening "$work/server.log" && break; sleep 0.5; done
 display=$(grep -aoE "wayland display [^ ,]+" "$work/server.log" | head -1 | cut -d' ' -f3)
-shell=$(shell_of "$display")
+shell=$(session_shell "$display")
 if [ -z "$shell" ]; then
     echo "FAIL: server did not start"
     cat "$work/server.log"
@@ -89,7 +84,7 @@ done
 
 for _ in $(seq 1 60); do
     display2=$(grep -aoE "wayland display [^ ,]+" "$work/server.log" | sed -n 2p | cut -d' ' -f3)
-    [ -n "$display2" ] && [ -n "$(shell_of "$display2")" ] && break
+    [ -n "$display2" ] && [ -n "$(session_shell "$display2")" ] && break
     sleep 0.5
 done
 if [ -z "${display2:-}" ] || [ "$display2" = "$display" ]; then

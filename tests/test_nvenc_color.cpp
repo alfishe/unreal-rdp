@@ -9,6 +9,8 @@
 // references (video memory), not the driver's default for the level.
 //
 // Needs an NVIDIA GPU and ffmpeg/ffprobe; skips (77) without them.
+#include <unistd.h>
+
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -118,6 +120,12 @@ std::vector<uint8_t> encode(EncoderConfig::Color mode)
             cv.notify_all();
         });
         if (enc) {
+            // copies never encoded (another band's failed), more than there
+            // are inputs: none is lost
+            alarm(20);  // it used to wait for a free input forever
+            for (int i = 0; i < 16; i++)
+                CHECK(enc->copy_in(0, 0));
+            alarm(0);
             CHECK(enc->copy_in(kSrcX, kSrcY));
             glFlush();
             CHECK(enc->encode(1, 0, 0, true));

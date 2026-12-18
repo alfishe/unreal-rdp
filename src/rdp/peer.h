@@ -84,6 +84,7 @@ private:
 
     Server* server_;
     freerdp_peer* client_;
+    const int socket_;  // client_->sockfd is -1 once its transport took it
     HANDLE vcm_ = nullptr;
     HANDLE stop_event_ = nullptr;
     HANDLE frame_event_ = nullptr;

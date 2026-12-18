@@ -8,7 +8,7 @@
 # (SIGUSR1). Along the path, away from where the pointer ends, the frame must
 # show only the window's colour.
 #
-# Needs: an NVIDIA GPU, gnome-shell, python3 with GTK 3 bindings and Pillow,
+# Needs: a GPU, gnome-shell, python3 with GTK 3 bindings and Pillow,
 # urdpc-probe from unreal-rdp-client.
 #
 # usage: tests/integration/cursor_trails.sh BUILD_DIR
@@ -18,6 +18,7 @@
 #                     trails mutter leaves in a headless session)
 #        PORT (3406), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
@@ -49,6 +50,7 @@ PY
 "$probe" -s ${W}x$H -t 14 --mouse "$work/mouse.txt" 127.0.0.1:"$port" >"$work/probe.log" 2>&1 &
 cl=$!
 sleep 3
+no_overview "$bus"
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} DBUS_SESSION_BUS_ADDRESS=$bus WAYLAND_DISPLAY=$display GDK_BACKEND=wayland \
     python3 "$here/apps/busy.py" 11 >"$work/busy.log" 2>&1 &
 app=$!

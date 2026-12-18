@@ -12,12 +12,13 @@
 # Chrome keeps running with its profile under CHROME_CONFIG_HOME, connected
 # to the headless compositor. Skipped without google-chrome.
 #
-# Needs: an NVIDIA GPU, gnome-shell, google-chrome.
+# Needs: a GPU, gnome-shell, google-chrome.
 #
 # usage: tests/integration/browser_profile.sh BUILD_DIR
 # env:   TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3404), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
 key=${TLS_KEY:-$HOME/.config/unreal-rdp/tls.key}
@@ -38,9 +39,7 @@ CHROME_CONFIG_HOME=$work/config "$build/unreal-rdp" --session headless --bind 12
 srv=$!
 for _ in $(seq 1 60); do grep -q listening "$work/server.log" && break; sleep 0.5; done
 display=$(grep -aoE "wayland display [^ ,]+" "$work/server.log" | cut -d' ' -f3)
-shell=$(for p in $(pgrep -x gnome-shell); do
-        tr '\0' ' ' <"/proc/$p/cmdline" | grep -qE -- "--wayland-display=$display( |\$)" && echo "$p"
-    done | head -1)
+shell=$(session_shell "$display")
 
 fail=0
 # what gnome-shell passes on: its environment, and the display it serves

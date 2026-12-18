@@ -140,6 +140,7 @@ private:
     // buffers (tests/integration/display_control.sh); with
     // $URDP_TEST_NO_FRAME_WATCH set there is no frame_watch() to recover.
     uint64_t drop_until_ns_ = 0;
+    bool stopping_ = false;  // the loop thread's: no more GL work
     bool bad_cursor_logged_ = false;
     // buffers by DmaBufWait: idle, waited, timed out, unsupported
     std::array<uint64_t, 4> sync_counts_{};

@@ -7,9 +7,11 @@
 #include <cstdlib>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "encode/encoder_factory.h"
+#include "pipeline/gpu_wait.h"
 #include "util/log.h"
 
 namespace urdp {
@@ -17,13 +19,42 @@ namespace {
 
 constexpr uint64_t kStatsPeriodNs = 5'000'000'000ULL;
 
-// The compositor may reuse its buffer as soon as it is queued back, so the
-// copies out of it must have executed first.
-void wait_for_gpu_copies()
+// A test hook NAME=N[:COUNT]: true from the Nth call on, COUNT calls (all
+// without it).
+class TestFailure
 {
-    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 50'000'000);
-    glDeleteSync(fence);
+public:
+    explicit TestFailure(const char* name)
+    {
+        if (const char* v = std::getenv(name))
+            std::sscanf(v, "%ld:%ld", &from_, &count_);
+    }
+    bool next()
+    {
+        if (from_ <= 0)
+            return false;
+        const long n = ++calls_;
+        return n >= from_ && (count_ <= 0 || n < from_ + count_);
+    }
+
+private:
+    long from_ = 0, count_ = 0;
+    std::atomic<long> calls_{0};
+};
+
+// Tests: URDP_TEST_COPY_FAIL fails the copy of a frame's last band.
+bool test_copy_fails()
+{
+    static TestFailure f("URDP_TEST_COPY_FAIL");
+    return f.next();
+}
+
+// Tests: URDP_TEST_PICTURE_FAIL fails pictures an encoder of any kind took,
+// on its thread.
+bool test_picture_fails()
+{
+    static TestFailure f("URDP_TEST_PICTURE_FAIL");
+    return f.next();
 }
 
 std::atomic<int> g_dump_seq{0};
@@ -153,8 +184,11 @@ void Pipeline::on_format(int width, int height)
         return;
     }
     destroy_gl();
-    no_nvenc_ = false;  // a new size: NVENC may have memory again
-    encode_failures_ = 0;
+    no_hardware_ = false;  // a new size: NVENC may have memory again
+    {
+        std::lock_guard lk(mx_);
+        encode_failures_ = 0;
+    }
     // changed little: about 1 byte per 1000 pixels (an unchanged 4K screen
     // is a few hundred bytes, a line typed about a kilobyte, video tens)
     motion_ = Avc444Motion(Avc444Motion::Config{
@@ -209,7 +243,7 @@ bool Pipeline::make_encoders()
         ec.height = bands_[i].height;
         ec.band = static_cast<int>(i);
         ec.bands = static_cast<int>(bands_.size());
-        ec.no_nvenc = no_nvenc_;
+        ec.no_hardware = no_hardware_;
         // the cap's share by area
         ec.max_bitrate = band_bitrate(cfg_.encoder.max_bitrate, bands_[i].width * bands_[i].height, width * height);
         auto enc = create_encoder(ec, [this](EncodedPicture&& p) { on_picture(std::move(p)); });
@@ -225,6 +259,7 @@ bool Pipeline::make_encoders()
     {
         std::lock_guard lk(mx_);
         band_count_ = bands_.size();
+        encoders_from_ = last_id_;
     }
     LOG_INFO("renderer %s, %dx%d in %zu tiles%s", egl_.renderer().c_str(), width, height, bands_.size(),
              std::any_of(bands_.begin(), bands_.end(), [&](const Band& b) { return b.width != width; })
@@ -263,36 +298,91 @@ void Pipeline::retry_encoders()
     });
 }
 
+// A frame for the encoders: its id, and whether it must be a key frame. Both
+// at once: a failure on an encoder's thread (on_picture()) comes before the
+// frame, which is the key frame then, or after it and drops it too.
+uint32_t Pipeline::new_frame(uint64_t now, bool* keyframe)
+{
+    std::lock_guard lk(mx_);
+    last_id_ = flow_.on_submit(now);
+    if (keyframe)
+        *keyframe = keyframe_.exchange(false);
+    return last_id_;
+}
+
+// Frame FROM and those given to the encoders after it (they refer to it) are
+// not sent: their pictures are dropped, no ack comes for them, and the next
+// frame is a key frame.
+void Pipeline::drop_frames_locked(uint32_t from)
+{
+    for (uint32_t id = from; id <= last_id_; id++) {
+        dropped_.insert(id);
+        partial_.erase(uint64_t{id} * 2);
+        partial_.erase(uint64_t{id} * 2 + 1);
+        flow_.forget(id);
+    }
+    while (dropped_.size() > 64)
+        dropped_.erase(dropped_.begin());
+    keyframe_ = true;
+}
+
+void Pipeline::drop_frame(uint32_t frame_id)
+{
+    std::lock_guard lk(mx_);
+    drop_frames_locked(frame_id);
+}
+
 // A band's encoder failed the frame (NVENC out of memory mid-stream: the GPU
-// is shared): the frame is not sent (its other bands' pictures are dropped,
-// no ack comes for it) and the next one is a key frame. Three in a row: the
-// encoders are made again, without NVENC (Auto) until the size changes.
+// is shared), when it was given or later, on the encoder's thread: the frame
+// is dropped, and the picture goes again, as a still desktop sends no other.
 void Pipeline::encode_failed(uint32_t frame_id)
+{
+    int row;
+    {
+        std::lock_guard lk(mx_);
+        if (encoders_.empty() || frame_id <= encoders_from_)
+            return;  // from encoders that are gone
+        if (!dropped_.count(frame_id))  // on_picture() did; newer frames are good
+            drop_frames_locked(frame_id);
+        row = encode_failures_ + 1;
+    }
+    LOG_WARN("frame %u not encoded (%d in a row), dropped", frame_id, row);
+    resend(count_failure());
+}
+
+// The newest picture is sent again: once the pacer lets it, to new encoders
+// after a pause (not over and over at the frame rate).
+void Pipeline::resend(bool new_encoders)
+{
+    if (!held_)
+        if (const GLuint tex = stream_.last_texture())
+            hold(tex, sent_pts_);
+    // without encoders retry_encoders() has the timer
+    if (held_ && !encoders_.empty())
+        arm_held(new_encoders ? now_ns() + 250'000'000 : pacer_.due_ns(now_ns()));
+}
+
+// A frame the encoders did not take. Three in a row: the encoders are made
+// again, on the CPU (Auto) until the size changes; true then.
+bool Pipeline::count_failure()
 {
     {
         std::lock_guard lk(mx_);
-        dropped_.insert(frame_id);
-        while (dropped_.size() > 64)
-            dropped_.erase(dropped_.begin());
-        partial_.erase(uint64_t{frame_id} * 2);
-        partial_.erase(uint64_t{frame_id} * 2 + 1);
+        failed_at_ = last_id_;
+        if (++encode_failures_ < 3)
+            return false;
+        encode_failures_ = 0;
     }
-    flow_.forget(frame_id);
-    keyframe_ = true;
-    if (++encode_failures_ < 3) {
-        LOG_WARN("frame %u not encoded (%d in a row), dropped", frame_id, encode_failures_);
-        return;
-    }
-    encode_failures_ = 0;
-    if (cfg_.encoder.backend == EncoderConfig::Backend::Auto && !no_nvenc_) {
-        no_nvenc_ = true;
-        LOG_WARN("frames not encoded three times in a row: encoders made again without NVENC");
+    if (cfg_.encoder.backend == EncoderConfig::Backend::Auto && !no_hardware_) {
+        no_hardware_ = true;
+        LOG_WARN("frames not encoded three times in a row: encoders made again in software");
     } else {
         LOG_WARN("frames not encoded three times in a row: encoders made again");
     }
     encoders_.clear();
     if (!make_encoders())
         retry_encoders();
+    return true;
 }
 
 void Pipeline::on_frame(const PipeWireStream::Frame& f)
@@ -356,8 +446,9 @@ void Pipeline::hold(GLuint tex, uint64_t pts_ns)
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, hold_fbo_);
     glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT,
                       GL_NEAREST);
-    wait_for_gpu_copies();
-    held_ = true;
+    held_ = wait_for_gpu_copies();
+    if (!held_)
+        return;
     held_pts_ = pts_ns;
     held_src_ = tex;
     std::lock_guard lk(mx_);
@@ -401,11 +492,19 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
     glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo_);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     const uint64_t copy_ns = now_ns();
-    for (size_t i = 0; i < encoders_.size(); i++) {
-        if (!encoders_[i]->copy_in(bands_[i].x, bands_[i].y))
-            return;
+    bool copied = !test_copy_fails();
+    for (size_t i = 0; i < encoders_.size() && (copied || i + 1 < encoders_.size()); i++) {
+        if (!encoders_[i]->copy_in(bands_[i].x, bands_[i].y)) {
+            copied = false;
+            break;
+        }
     }
-    wait_for_gpu_copies();
+    // also after a failed band: the others' copies still read the buffer
+    const bool finished = wait_for_gpu_copies();
+    if (!copied || !finished) {
+        copy_failed(tex, pts_ns, src, !copied);
+        return;
+    }
     held_ = false;
     {
         std::lock_guard lk(mx_);
@@ -413,7 +512,8 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
         if (pts_ns && pts_ns <= copy_ns)
             sent_age_.push_back(copy_ns - pts_ns);
     }
-    const uint32_t id = flow_.on_submit(now_ns());
+    bool kf = false;
+    const uint32_t id = new_frame(now_ns(), &kf);
     if (trace_frames_)
         LOG_INFO("frames: sent %u pts %.3f buffer %u%s", id, static_cast<double>(pts_ns) / 1e6, src,
                  tex == hold_tex_ ? " (held)" : "");
@@ -422,7 +522,6 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
                  static_cast<double>(pts_ns) / 1e6, static_cast<double>(sent_pts_) / 1e6);
     if (pts_ns)
         sent_pts_ = pts_ns;
-    const bool kf = keyframe_.exchange(false);
     const bool avc444 = avc444_.load() && encoders_avc444_;
     const bool aux = avc444 && motion_.full_colour(copy_ns, last_main_bytes_.load());
     submits_++;
@@ -438,7 +537,6 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
         encode_failed(id);
         return;
     }
-    encode_failures_ = 0;
     if (avc444) {
         {
             std::lock_guard lk(mx_);
@@ -453,6 +551,20 @@ void Pipeline::submit(GLuint tex, uint64_t pts_ns, GLuint src)
             });
         }
     }
+}
+
+// A frame that did not get into the encoders (a band's copy failed, or the
+// GPU did not finish). It has no id yet and nothing of it was encoded: the
+// streams go on as they are. The picture is kept and tried again, the desktop
+// may stand still from here on. ENCODER: an encoder's fault, counted as a
+// picture it did not encode; a busy GPU is not.
+void Pipeline::copy_failed(GLuint tex, uint64_t pts_ns, GLuint src, bool encoder)
+{
+    if (tex != hold_tex_)
+        hold(tex, pts_ns);  // the compositor's buffer goes back
+    held_src_ = src;
+    LOG_WARN("a frame was not copied to the encoders, %s", held_ ? "trying again" : "dropped");
+    resend(encoder && count_failure());
 }
 
 void Pipeline::refine(uint64_t submits)
@@ -474,7 +586,7 @@ void Pipeline::refine(uint64_t submits)
         });
         return;
     }
-    const uint32_t id = flow_.on_submit(now);
+    const uint32_t id = new_frame(now, nullptr);
     size_t done = 0;
     for (auto& e : encoders_)
         done += e->refine(id, now);
@@ -482,7 +594,7 @@ void Pipeline::refine(uint64_t submits)
     if (done != encoders_.size()) {
         // a band without it: the frame never completes; start anew
         LOG_ERR("AVC444: colour detail of %zu of %zu bands", done, encoders_.size());
-        keyframe_ = true;
+        drop_frame(id);
         return;
     }
     std::lock_guard lk(mx_);
@@ -491,7 +603,23 @@ void Pipeline::refine(uint64_t submits)
 
 void Pipeline::on_picture(EncodedPicture&& pic)
 {
+    if (test_picture_fails()) {
+        LOG_ERR("band %d: a picture failed (URDP_TEST_PICTURE_FAIL)", pic.band);
+        pic.failed = true;
+    }
     bool complete = false;
+    if (pic.failed) {
+        const uint32_t id = pic.frame_id;
+        {
+            // at once, before this encoder's next picture comes
+            std::lock_guard lk(mx_);
+            if (dropped_.count(id) || id <= encoders_from_)
+                return;
+            drop_frames_locked(id);
+        }
+        stream_.post([this, id] { encode_failed(id); });
+        return;
+    }
     {
         std::lock_guard lk(mx_);
         const bool aux = pic.part == EncodedPicture::Part::Aux;
@@ -530,6 +658,8 @@ void Pipeline::on_picture(EncodedPicture&& pic)
             ready_[key] = std::move(p.frame);
             partial_.erase(key);
             complete = true;
+            if (key / 2 > failed_at_)
+                encode_failures_ = 0;
         }
     }
     if (complete && h_.on_frame_ready)

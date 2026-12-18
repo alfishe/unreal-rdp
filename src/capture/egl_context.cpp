@@ -99,6 +99,12 @@ bool EglContext::make_current()
     return true;
 }
 
+void EglContext::release_current()
+{
+    if (eglGetCurrentContext() == ctx_)
+        eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+}
+
 bool EglContext::import(const DmaBufPlane& plane, int width, int height, uint64_t modifier,
                         EGLImage* image, GLuint* tex)
 {

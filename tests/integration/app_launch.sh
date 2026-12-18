@@ -20,6 +20,7 @@
 # env:   XFREERDP (xfreerdp3), TLS_CERT, TLS_KEY (default:
 #        ~/.config/unreal-rdp/tls.{crt,key}), PORT (3401), XDISPLAY (:79)
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
 key=${TLS_KEY:-$HOME/.config/unreal-rdp/tls.key}

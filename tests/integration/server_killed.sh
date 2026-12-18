@@ -12,12 +12,13 @@
 # not ignored (the server's own mask and dispositions survive exec), and
 # the server logs no "did not stop in 5 s of SIGTERM".
 #
-# Needs: an NVIDIA GPU and gnome-shell.
+# Needs: a GPU and gnome-shell.
 #
 # usage: tests/integration/server_killed.sh BUILD_DIR
 # env:   TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3415)
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
 key=${TLS_KEY:-$HOME/.config/unreal-rdp/tls.key}
@@ -40,9 +41,12 @@ for sig in TERM KILL; do
         kill -KILL "$srv" 2>/dev/null
         exit 1
     fi
-    shell=$(for p in $(pgrep -x gnome-shell); do
-        tr '\0' ' ' <"/proc/$p/cmdline" | grep -qE -- "--wayland-display=$display( |\$)" && echo "$p"
-    done | head -1)
+    shell=$(session_shell "$display")
+    if [ -z "$shell" ]; then
+        echo "FAIL: no compositor on $display"
+        kill -KILL "$srv" 2>/dev/null
+        exit 1
+    fi
     sid=$(ps -o sid= -p "$shell" | tr -d ' ')
     sleep 3  # let the session start its daemons
     echo "SIG$sig: server $srv, display $display, session $sid with $(pgrep -s "$sid" | wc -l) processes"

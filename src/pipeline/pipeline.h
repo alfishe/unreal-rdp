@@ -133,9 +133,14 @@ private:
     bool make_encoders();
     void retry_encoders();
     int encoder_retry_ms_ = 0;  // PipeWire thread
+    uint32_t new_frame(uint64_t now, bool* keyframe);
+    void drop_frames_locked(uint32_t from);
+    void drop_frame(uint32_t frame_id);
     void encode_failed(uint32_t frame_id);
-    int encode_failures_ = 0;  // pictures failed in a row, PipeWire thread
-    bool no_nvenc_ = false;    // encoders made without NVENC until the size changes
+    bool count_failure();
+    void copy_failed(GLuint tex, uint64_t pts_ns, GLuint src, bool encoder);
+    void resend(bool new_encoders);
+    bool no_hardware_ = false;  // encoders made without NVENC until the size changes; PipeWire thread
     void log_stats(uint64_t now);
 
     Config cfg_;
@@ -198,6 +203,12 @@ private:
     std::map<uint64_t, EncodedFrame> ready_;
     size_t band_count_ = 0;
     std::set<uint32_t> dropped_;  // frames an encoder failed: their other bands' pictures dropped
+    int encode_failures_ = 0;  // frames failed in a row
+    uint32_t last_id_ = 0;     // the newest frame given to the encoders
+    // the newest one when a frame failed last: only a later one that
+    // completes ends the row
+    uint32_t failed_at_ = 0;
+    uint32_t encoders_from_ = 0;  // frames up to this one went to earlier encoders
 
     // stats, under mx_
     struct Stat

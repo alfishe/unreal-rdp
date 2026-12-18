@@ -37,7 +37,7 @@ struct PipeWireCallbacks
     static void param_changed(void* data, uint32_t id, const spa_pod* param)
     {
         auto* self = static_cast<PipeWireStream*>(data);
-        if (!param || id != SPA_PARAM_Format)
+        if (!param || id != SPA_PARAM_Format || self->stopping_)
             return;
         uint32_t media_type = 0;
         uint32_t media_subtype = 0;
@@ -160,6 +160,10 @@ struct PipeWireCallbacks
         }
         if (!pwb)
             return;
+        if (self->stopping_) {
+            pw_stream_queue_buffer(self->stream_, pwb);
+            return;
+        }
         if (self->drop_until_ns_ && now_ns() < self->drop_until_ns_) {
             pw_stream_queue_buffer(self->stream_, pwb);  // test hook, see header
             return;
@@ -281,6 +285,7 @@ bool PipeWireStream::start(const Config& cfg, EglContext* egl, Handlers handlers
     rate_ = RateLift(cfg.max_fps, cfg.require_max_fps && cfg.lift_rate_limit);
     egl_ = egl;
     h_ = std::move(handlers);
+    stopping_ = false;
 
     loop_ = pw_thread_loop_new("urdp-capture", nullptr);
     if (!loop_)
@@ -339,6 +344,10 @@ void PipeWireStream::settle(const SettleQueue::Actions& a)
 
 void PipeWireStream::use_buffer(pw_buffer* pwb)
 {
+    if (stopping_) {
+        pw_stream_queue_buffer(stream_, pwb);
+        return;
+    }
     spa_data& d = pwb->buffer->datas[0];
     auto it = imported_.find(pwb);
     if (it == imported_.end()) {
@@ -377,7 +386,13 @@ void PipeWireStream::stop()
 {
     if (!loop_)
         return;
-    invoke([this] { drop_imports(); });
+    // the last GL work: a frame or a format that still comes must not take the
+    // context again (stop() frees the buffers on another thread)
+    invoke([this] {
+        drop_imports();
+        stopping_ = true;
+        egl_->release_current();
+    });
     LOG_INFO("compositor buffers: %llu without pending writes, %llu waited for, %llu dropped (writing "
              "over 100 ms), %llu not checkable; %llu given time to settle",
              static_cast<unsigned long long>(sync_counts_[0]), static_cast<unsigned long long>(sync_counts_[1]),
@@ -422,8 +437,10 @@ void PipeWireStream::invoke(const std::function<void()>& fn)
 
 void PipeWireStream::post(std::function<void()> fn)
 {
-    mail_.post([egl = egl_, fn = std::move(fn)] {
-        egl->make_current();
+    mail_.post([this, fn = std::move(fn)] {
+        if (stopping_)
+            return;
+        egl_->make_current();
         fn();
     });
 }

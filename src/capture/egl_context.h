@@ -36,6 +36,8 @@ public:
     bool init(const std::string& render_node);
     // Binds the context to the calling thread.
     bool make_current();
+    // This thread ends: a context current in it could never be freed.
+    void release_current();
 
     // Modifiers of XRGB8888 that can be imported as a regular 2D texture.
     const std::vector<uint64_t>& modifiers() const { return modifiers_; }

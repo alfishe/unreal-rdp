@@ -17,6 +17,7 @@
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
 #include <GL/glext.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -225,6 +226,15 @@ void test_sequence(SoftwareKind kind)
         CHECK(!enc->avc444());
         CHECK(std::string(enc->name()).find(kind_name(kind)) != std::string::npos);
         for (int f = 0; f < kFrames; f++) {
+            if (f == 3) {
+                // copies never encoded (another band's failed), more than
+                // there are inputs: none is lost, none of them comes out
+                Fb junk(kW, kFbH, framebuffer(99));
+                alarm(20);  // it used to wait for a free input forever
+                for (int i = 0; i < 8; i++)
+                    CHECK(enc->copy_in(0, kSrcY));
+                alarm(0);
+            }
             Fb fb(kW, kFbH, framebuffer(static_cast<uint32_t>(f)));
             CHECK(enc->copy_in(0, kSrcY));  // waits for a free input: at most two at once
             glFlush();

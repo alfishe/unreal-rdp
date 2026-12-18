@@ -138,6 +138,45 @@ void put_symbol(uintptr_t a)
     backtrace_symbols_fd(&f, 1, STDERR_FILENO);
 }
 
+// Where the thread was. link: the return address where the CPU keeps it in a
+// register, else 0 (it is at sp).
+struct Registers
+{
+    uintptr_t pc = 0, sp = 0, frame = 0, link = 0;
+};
+
+// False on a CPU not known here: the report goes on with the backtrace only.
+bool read_registers(const ucontext_t& uc, Registers* r)
+{
+#if defined(__x86_64__)
+    r->pc = static_cast<uintptr_t>(uc.uc_mcontext.gregs[REG_RIP]);
+    r->sp = static_cast<uintptr_t>(uc.uc_mcontext.gregs[REG_RSP]);
+    r->frame = static_cast<uintptr_t>(uc.uc_mcontext.gregs[REG_RBP]);
+    return true;
+#elif defined(__aarch64__)
+    r->pc = uc.uc_mcontext.pc;
+    r->sp = uc.uc_mcontext.sp;
+    r->frame = uc.uc_mcontext.regs[29];
+    r->link = uc.uc_mcontext.regs[30];
+    return true;
+#else
+    (void)uc;
+    (void)r;
+    return false;
+#endif
+}
+
+// A saved return address without what the CPU may have put into its unused
+// high bits (ARM's pointer authentication).
+uintptr_t code_address(uintptr_t a)
+{
+#if defined(__aarch64__)
+    return a & 0x0000FFFFFFFFFFFFull;
+#else
+    return a;
+#endif
+}
+
 constexpr int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
 
 volatile sig_atomic_t g_in_handler = 0;
@@ -163,49 +202,46 @@ void report(int sig, const siginfo_t* info, const ucontext_t* uc)
     put("\n");
     load_code_ranges();
     bool pc_is_code = true;
-#if defined(__x86_64__)
-    if (uc) {
-        const uintptr_t pc = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RIP]);
-        const uintptr_t sp = static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RSP]);
+    Registers r;
+    if (uc && read_registers(*uc, &r)) {
         put("pc ");
-        put_hex(pc);
+        put_hex(r.pc);
         put(" sp ");
-        put_hex(sp);
-        put(" bp ");
-        put_hex(static_cast<uintptr_t>(uc->uc_mcontext.gregs[REG_RBP]));
+        put_hex(r.sp);
+        put(r.link ? " lr " : " bp ");
+        put_hex(r.link ? r.link : r.frame);
         put("\n");
-        pc_is_code = is_code(pc);
+        pc_is_code = is_code(r.pc);
         if (!pc_is_code) {
             // A call through a bad pointer: the unwinder cannot start from
             // pc (libgcc reads the code there and faults). The caller's
-            // return address is at sp; the stack holds the rest.
+            // return address is in the link register, or at sp; the stack
+            // holds the rest.
             put("pc is not code: a call or jump through a bad pointer\n");
-            uintptr_t ret = 0;
-            if (read_memory(sp, &ret, sizeof ret)) {
+            uintptr_t ret = r.link;
+            if (ret || read_memory(r.sp, &ret, sizeof ret)) {
                 put("return address (the caller): ");
-                put_symbol(ret);
+                put_symbol(code_address(ret));
             }
             put("code addresses on the stack (callers, possibly stale):\n");
             uintptr_t words[512];
             size_t n = sizeof(words) / sizeof(words[0]);
-            while (n > 0 && !read_memory(sp, words, n * sizeof(uintptr_t)))
+            while (n > 0 && !read_memory(r.sp, words, n * sizeof(uintptr_t)))
                 n /= 2;
             int shown = 0;
             for (size_t i = 0; i < n && shown < 48; i++) {
-                if (!is_code(words[i]))
+                const uintptr_t w = code_address(words[i]);
+                if (!is_code(w))
                     continue;
                 put("  sp+");
                 put_dec(static_cast<long>(i * sizeof(uintptr_t)));
                 put(" ");
-                put_symbol(words[i]);
+                put_symbol(w);
                 shown++;
             }
             put("end of stack scan\n");
         }
     }
-#else
-    (void)uc;
-#endif
     if (pc_is_code) {
         put("backtrace:\n");
         void* frames[64];

@@ -15,6 +15,7 @@
 # usage: tests/integration/frame_rate.sh BUILD_DIR
 # env:   SIZE (2560x1440), FPS (120), URDPC_PROBE, TLS_CERT, TLS_KEY, PORT
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 size=${SIZE:-2560x1440}
 fps=${FPS:-120}

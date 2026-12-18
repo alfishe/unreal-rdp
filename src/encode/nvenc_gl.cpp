@@ -32,7 +32,7 @@ NvencFunctions* nvenc_library()
     static NvencFunctions* lib = [] {
         NvencFunctions* f = nullptr;
         if (nvenc_load_functions(&f, nullptr) < 0) {
-            LOG_ERR("cannot load libnvidia-encode.so.1");
+            LOG_INFO("no NVENC here: cannot load libnvidia-encode.so.1");
             return static_cast<NvencFunctions*>(nullptr);
         }
         return f;
@@ -555,8 +555,8 @@ void NvencGlEncoder::Impl::collect_loop()
             s.state = SlotState::Free;  // still mapped; unmapped on the GL thread
         }
         cv.notify_all();
-        if (ok)
-            sink(std::move(pic));
+        pic.failed = !ok;
+        sink(std::move(pic));
     }
 }
 
@@ -653,6 +653,13 @@ bool NvencGlEncoder::copy_in(int src_x, int src_y)
 {
     Impl& m = *impl_;
     m.refine_slot = -1;
+    // a copy never encoded (another band's failed): its input is taken again,
+    // nobody else would free it
+    if (m.copied_slot >= 0) {
+        m.next_slot = m.copied_slot;
+        m.slots[static_cast<size_t>(m.copied_slot)].state = Impl::SlotState::Free;
+        m.copied_slot = -1;
+    }
     const int idx = m.next_slot;
     Impl::Slot& s = m.slots[static_cast<size_t>(idx)];
     {

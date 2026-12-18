@@ -86,6 +86,7 @@ add_executable(unreal-rdp
   src/encode/x264_codec.cpp
   src/encode/openh264_codec.cpp
   src/encode/encoder_factory.cpp
+  src/pipeline/gpu_wait.cpp
   src/pipeline/pipeline.cpp
   src/rdp/clip_channel.cpp
   src/rdp/peer.cpp
@@ -126,6 +127,10 @@ if(BUILD_TESTING)
   target_include_directories(test_dmabuf_sync PRIVATE src)
   target_link_libraries(test_dmabuf_sync PRIVATE PkgConfig::DEPS)
   add_test(NAME dmabuf_sync COMMAND test_dmabuf_sync)
+  # the GL calls are the test's own, no GPU needed
+  add_executable(test_gpu_wait tests/test_gpu_wait.cpp src/pipeline/gpu_wait.cpp)
+  target_link_libraries(test_gpu_wait PRIVATE urdp_core)
+  add_test(NAME gpu_wait COMMAND test_gpu_wait)
   # a PipeWire thread loop, no daemon needed
   add_executable(test_loop_call tests/test_loop_call.cpp src/capture/loop_call.cpp)
   target_link_libraries(test_loop_call PRIVATE urdp_core PkgConfig::DEPS Threads::Threads)

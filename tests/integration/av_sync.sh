@@ -22,8 +22,8 @@
 # CONTROL=1 also plays a copy whose sound is 100 ms late, and the test must
 # measure that 100 ms (so it can see an offset at all).
 #
-# Needs: an NVIDIA GPU, gnome-shell, PipeWire, ffmpeg, GStreamer (gst-launch-1.0
-# with the libav, matroska, opengl and pulseaudio plugins) or ffplay, python3 and
+# Needs: a GPU, gnome-shell, PipeWire, ffmpeg, GStreamer (gst-launch-1.0 with
+# the good plugins and glimagesink or waylandsink) or ffplay, python3 and
 # urdpc-probe from unreal-rdp-client.
 #
 # usage: tests/integration/av_sync.sh BUILD_DIR
@@ -38,14 +38,22 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        CODEC: the server's --audio-codec (pcm); the codecs' delays are
 #        in the timestamps, so the offset must stay 0 with any
+#        REFRESH (240): the virtual monitor's refresh. A picture is shown
+#        at the first refresh after its time, its sound is not: at 60 Hz
+#        every flash came 0..16.7 ms after its beep, by the phase between
+#        the player's clock and the monitor's (a run at -14 for five
+#        flashes, then 0: 9 of 9 runs failed on one host). At 240 Hz the
+#        step is 4.2 ms, inside the tolerance.
 #        PORT (3403), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=$(cd "${1:?usage: $0 BUILD_DIR}" && pwd)
 probe=${URDPC_PROBE:-urdpc-probe}
 cert=${TLS_CERT:-$HOME/.config/unreal-rdp/tls.crt}
 key=${TLS_KEY:-$HOME/.config/unreal-rdp/tls.key}
 port=${PORT:-3403}
 tolerance=${TOLERANCE_MS:-10}
+refresh=${REFRESH:-240}
 player=${PLAYER:-gst}
 codec=${CODEC:-pcm}
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -75,7 +83,7 @@ make_media()
         -f lavfi -i "color=c=black:s=1280x720:r=60:d=$secs,format=yuv420p,geq=lum='if(gte(T,1)*lt(mod(T,1),0.05),235,16)':cb=128:cr=128" \
         -f lavfi -i "aevalsrc='if(gte(t,1)*lt(mod(t,1),0.05),0.5*sin(2*PI*1000*t),0)':s=48000:d=$secs" \
         -filter_complex "[1]adelay=${delay}|${delay},aformat=channel_layouts=stereo[a]" \
-        -map 0:v -map "[a]" -c:v ffv1 -c:a pcm_s16le -t $secs "$work/$1.mkv"
+        -map 0:v -map "[a]" -c:v mjpeg -q:v 2 -pix_fmt yuvj420p -c:a pcm_s16le -t $secs "$work/$1.mkv"
 }
 
 # NAME MEDIA: runs a server, the probe and the video; leaves NAME/ behind
@@ -84,7 +92,7 @@ run()
     local name=$1 media=$2
     mkdir -p "$work/$name/dump"
     "$build/unreal-rdp" --session headless --bind 127.0.0.1 --port "$port" --bands 1 \
-        --cert "$cert" --key "$key" --insecure-no-auth --audio-codec "$codec" >"$work/$name/server.log" 2>&1 &
+        --refresh "$refresh" --fps "$refresh" --cert "$cert" --key "$key" --insecure-no-auth --audio-codec "$codec" >"$work/$name/server.log" 2>&1 &
     srv=$!
     for _ in $(seq 1 60); do grep -q listening "$work/$name/server.log" && break; sleep 0.5; done
     local display sink
@@ -97,12 +105,15 @@ run()
         127.0.0.1:"$port" >"$work/$name/probe.log" 2>&1 &
     local cl=$!
     sleep 3
+    no_overview "$bus"
     export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     if [ "$player" = gst ]; then
+        local videosink=glimagesink
+        gst-inspect-1.0 glimagesink >/dev/null 2>&1 || videosink="waylandsink fullscreen=true"
         # GStreamer: both sinks on one clock, their latencies taken into account
         DBUS_SESSION_BUS_ADDRESS=$bus WAYLAND_DISPLAY=$display GDK_BACKEND=wayland timeout $((secs + 5)) gst-launch-1.0 -q \
             filesrc location="$work/$media.mkv" ! matroskademux name=d \
-            d.video_0 ! queue ! avdec_ffv1 ! videoconvert ! glimagesink \
+            d.video_0 ! queue ! jpegdec ! videoconvert ! $videosink \
             d.audio_0 ! queue ! audioconvert ! pulsesink device="$sink" provide-clock=false slave-method=none >"$work/$name/player.log" 2>&1
     else
         # pulseaudio: SDL's PipeWire output would not take PULSE_SINK
@@ -120,8 +131,9 @@ run()
         return
     fi
     # one number per picture: its mean brightness
-    ffmpeg -loglevel error -framerate 1000 -i "$f" -vf "scale=1:1:flags=area,format=gray" -fps_mode passthrough \
-        -f rawvideo "$work/$name/luma.raw"
+    f=$(basename "$f" .h264)
+    python3 "$root/tests/integration/lib/main_view.py" "$work/$name/dump" "${f#surface-}" "$work/$name/luma.raw" 1 \
+        -vf "scale=1:1:flags=area,format=gray" || bad "$name: the pictures do not decode"
 }
 
 # NAME EXPECTED_MS: compares flashes and beeps; prints the offsets

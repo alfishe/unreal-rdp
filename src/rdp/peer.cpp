@@ -15,8 +15,10 @@
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/crypto/certificate.h>
 #include <freerdp/crypto/privatekey.h>
+#include <freerdp/error.h>
 #include <freerdp/input.h>
 #include <linux/input-event-codes.h>
+#include <poll.h>
 #include <winpr/synch.h>
 #include <winpr/sysinfo.h>
 #include <winpr/thread.h>
@@ -40,6 +42,13 @@ struct PeerContext
     rdpContext base;  // must be first
     Peer* peer;
 };
+
+// the connection has room for a short message: writing one does not block
+bool takes_data(int fd)
+{
+    pollfd p{fd, POLLOUT, 0};
+    return poll(&p, 1, 0) == 1 && (p.revents & (POLLOUT | POLLERR | POLLHUP)) == POLLOUT;
+}
 
 Peer* peer_of(rdpContext* ctx) { return reinterpret_cast<PeerContext*>(ctx)->peer; }
 
@@ -215,7 +224,7 @@ bool Peer::spawn(Server* server, freerdp_peer* client)
     return true;
 }
 
-Peer::Peer(Server* server, freerdp_peer* client) : server_(server), client_(client)
+Peer::Peer(Server* server, freerdp_peer* client) : server_(server), client_(client), socket_(client->sockfd)
 {
     stop_event_ = CreateEvent(nullptr, TRUE, FALSE, nullptr);
     frame_event_ = CreateEvent(nullptr, TRUE, FALSE, nullptr);
@@ -384,14 +393,19 @@ void Peer::run()
             }
             if (WaitForSingleObject(stop_event_, 0) == WAIT_OBJECT_0) {
                 const uint32_t why = error_info_;
-                if (!why) {
+                if (!why)
+                    LOG_INFO("disconnecting");
+                else if (why == ERRINFO_DISCONNECTED_BY_OTHER_CONNECTION)
                     LOG_INFO("replaced by a new connection");
-                } else if (activated_) {
-                    // Deactivate All, Set Error Info, Disconnect Provider
-                    // Ultimatum: the client knows why it was disconnected
+                else
                     LOG_INFO("disconnecting, reason 0x%08x", why);
+                // Deactivate All, Set Error Info, Disconnect Provider
+                // Ultimatum: the client knows why it was disconnected. Not
+                // to a client that takes nothing any more (its network is
+                // gone): the write would hold up the connection that waits
+                // for this one's place
+                if (why && activated_ && takes_data(socket_))
                     close_with_reason(why);
-                }
                 break;
             }
             if (!client_->CheckFileDescriptor(client_))

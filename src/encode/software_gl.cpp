@@ -196,8 +196,8 @@ void SoftwareGlEncoder::Impl::encode_loop()
         if (ok && with_aux)
             ok = codec->encode(aux_pic.data(), aux_pic.data() + ysize, false, &out.aux);
         out.done_ns = now_ns();
-        if (ok)
-            sink(std::move(out));
+        out.failed = !ok;
+        sink(std::move(out));
     }
 }
 
@@ -235,12 +235,20 @@ EncoderCaps software_caps(SoftwareKind kind)
 bool SoftwareGlEncoder::copy_in(int src_x, int src_y)
 {
     Impl& m = *impl_;
+    // a copy never encoded (another band's failed): its input is taken again,
+    // nobody else would free it
+    if (m.copied_slot >= 0) {
+        m.next_slot = m.copied_slot;
+        m.slots[static_cast<size_t>(m.copied_slot)].state = Impl::SlotState::Free;
+        m.copied_slot = -1;
+    }
     const int idx = m.next_slot;
     Impl::Slot& s = m.slots[static_cast<size_t>(idx)];
     {
         std::unique_lock lk(m.mx);
         m.cv.wait(lk, [&] { return s.state == Impl::SlotState::Free; });
     }
+    m.refine_slot = -1;  // its views are about to go
     GLint src = 0;
     glGetFramebufferAttachmentParameteriv(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                                           GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &src);
@@ -272,7 +280,6 @@ bool SoftwareGlEncoder::copy_in(int src_x, int src_y)
     }
     s.state = Impl::SlotState::Copied;
     m.copied_slot = idx;
-    m.refine_slot = -1;  // its views are about to go
     m.next_slot = (idx + 1) % static_cast<int>(m.slots.size());
     return true;
 }

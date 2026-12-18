@@ -10,7 +10,7 @@
 # (bands from different moments, or a capture of a half drawn frame); one
 # far from all four colours is an encoder artefact.
 #
-# Needs: an NVIDIA GPU, gnome-shell, ffmpeg, ffplay, python3 and urdpc-probe
+# Needs: a GPU, gnome-shell, ffmpeg, ffplay, python3 and urdpc-probe
 # from unreal-rdp-client.
 #
 # usage: tests/integration/flash_tearing.sh BUILD_DIR
@@ -19,6 +19,7 @@
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3409), KEEP=1 keeps the work directory
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 size=${SIZE:-3840x2160}
@@ -43,6 +44,7 @@ bus=$(sed -n 's/.*headless gnome-shell:.* bus \(.*\)$/\1/p' "$work/server.log" |
 "$probe" -s "$size" -t $((secs + 4)) --dump-h264 "$work/dump" 127.0.0.1:"$port" >"$work/probe.log" 2>&1 &
 cl=$!
 sleep 3
+no_overview "$bus"
 # solid colour per frame: white, black, red, blue (studio range YUV)
 src="color=c=black:s=64x36:r=50,format=yuv444p,geq=lum='st(0,mod(N,4));if(eq(ld(0),0),235,if(eq(ld(0),1),16,if(eq(ld(0),2),81,41)))':cb='if(eq(mod(N,4),2),90,if(eq(mod(N,4),3),240,128))':cr='if(eq(mod(N,4),2),240,if(eq(mod(N,4),3),110,128))'"
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} DBUS_SESSION_BUS_ADDRESS=$bus WAYLAND_DISPLAY=$display SDL_VIDEODRIVER=wayland \
@@ -59,8 +61,8 @@ for f in "$work"/dump/surface-*.h264; do
     n=$(basename "$f" .h264)
     # each band: 8 columns, one row per 8 lines, area averaged
     h=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$f")
-    ffmpeg -loglevel error -framerate 1000 -i "$f" -vf "scale=$cols:$((h / 8)):flags=area" -fps_mode passthrough \
-        -f rawvideo -pix_fmt rgb24 "$work/$n.rgb"
+    python3 "$(dirname "$0")/lib/main_view.py" "$work/dump" "${n#surface-}" "$work/$n.rgb" $((cols * (h / 8) * 3)) \
+        -vf "scale=$cols:$((h / 8)):flags=area" -pix_fmt rgb24 || exit 1
     echo "$n $h" >>"$work/surfaces.txt"
 done
 

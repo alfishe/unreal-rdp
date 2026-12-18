@@ -16,7 +16,7 @@
 # One line per size goes to stdout and is appended to RESULTS with the
 # date, the commit and the GPU, to compare runs over time.
 #
-# Needs: an NVIDIA GPU, gnome-shell, python3 with GTK 4 (gi) and urdpc-probe from
+# Needs: a GPU, gnome-shell, python3 with GTK 4 (gi) and urdpc-probe from
 # unreal-rdp-client. Another server encoding on the same GPU at the time
 # takes encoder time from the benchmark.
 #
@@ -34,6 +34,7 @@
 #          BIND=ADDRESS (default 127.0.0.1). The benchmark server has no
 #          login (--insecure-no-auth): bind it only where that is fine.
 set -u
+. "$(dirname "$0")/../integration/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 sizes=${SIZES:-1920x1080 2560x1440 3840x2160}

@@ -11,7 +11,7 @@
 # frame that differs a lot from both neighbours while the neighbours are
 # alike is a flicker: an old or unfinished picture between two good ones.
 #
-# Needs: an NVIDIA GPU, gnome-shell, ffmpeg, python3 with GTK 3 bindings and
+# Needs: a GPU, gnome-shell, ffmpeg, python3 with GTK 3 bindings and
 # urdpc-probe from unreal-rdp-client.
 #
 # usage: tests/integration/window_flicker.sh BUILD_DIR
@@ -23,6 +23,7 @@
 #        PORT (3416), KEEP=1 keeps the work directory and the pictures
 #        around each flicker
 set -u
+. "$(dirname "$0")/lib/own_desktop.sh"
 build=${1:?usage: $0 BUILD_DIR}
 probe=${URDPC_PROBE:-urdpc-probe}
 size=${SIZE:-1280x720}
@@ -132,6 +133,7 @@ for mode in $modes; do
         >"$out/probe.log" 2>&1 &
     cl=$!
     sleep 3
+    no_overview "$bus"
     XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} DBUS_SESSION_BUS_ADDRESS=$bus WAYLAND_DISPLAY=$display GDK_BACKEND=wayland \
         python3 "$here/apps/resizer.py" "$secs" "$mode" >"$out/resizer.log" 2>&1
     wait "$cl"
@@ -141,8 +143,8 @@ for mode in $modes; do
     for f in "$out"/dump/surface-*.h264; do
         n=$(basename "$f" .h264)
         sh=$(ffprobe -v error -select_streams v:0 -show_entries stream=height -of csv=p=0 "$f")
-        ffmpeg -loglevel error -framerate 1000 -i "$f" -vf "scale=$cols:$((sh / 16)):flags=area" \
-            -fps_mode passthrough -f rawvideo -pix_fmt gray "$out/$n.y"
+        python3 "$here/lib/main_view.py" "$out/dump" "${n#surface-}" "$out/$n.y" $((cols * (sh / 16))) \
+            -vf "scale=$cols:$((sh / 16)):flags=area" -pix_fmt gray || fail=1
         echo "$n $sh" >>"$out/surfaces.txt"
     done
     echo "$mode:"
