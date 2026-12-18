@@ -76,7 +76,11 @@ void test_order_and_thread()
     std::thread::id bridge_thread;
     {
         ClipThread t(&desk, &wire, {});
-        constexpr int kThreads = 4, kEach = 2000;
+        // fewer than the queue holds: posting never depends on the bridge's
+        // thread keeping up (with 8000 it fell behind on a loaded host and
+        // events were dropped by the cap, which test_full_queue checks)
+        constexpr int kThreads = 4, kEach = 1000;
+        static_assert(kThreads * kEach < ClipThread::kMaxEvents);
         std::vector<std::thread> ts;
         std::mutex order_mu;
         std::vector<int> posted;
@@ -96,12 +100,12 @@ void test_order_and_thread()
         for (auto& th : ts)
             th.join();
         t.post([](ClipBridge& b) { b.client_formats({{13, ""}}); });  // offers: on the bridge's thread
-        CHECK_EQ(posted.size(), 8000u);
+        CHECK_EQ(posted.size(), 4000u);
         // the destructor runs everything still queued
     }
-    CHECK_EQ(seen.size(), 8000u);
+    CHECK_EQ(seen.size(), 4000u);
     for (size_t i = 1; i < seen.size(); i++)
-        if (seen[i - 1] / 2000 == seen[i] / 2000)
+        if (seen[i - 1] / 1000 == seen[i] / 1000)
             CHECK(seen[i - 1] < seen[i]);  // in order per thread
     CHECK(bridge_thread != std::this_thread::get_id());
     CHECK(desk.threads.size() == 1 && desk.threads[0] == bridge_thread);
