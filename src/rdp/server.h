@@ -5,6 +5,7 @@
 #pragma once
 
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -54,7 +55,7 @@ struct ServerConfig
     std::string clip_cache_dir;
 
     // Pipeline
-    std::string render_node = "/dev/dri/renderD128";
+    std::string render_node;  // empty: default_render_node()
     int max_fps = 144;
     // the virtual monitor's refresh rate, and the frame rate, for clients
     // that do not ask for one (rdp/refresh_request.h); at most max_fps
@@ -82,6 +83,14 @@ public:
     // be made). Set before run().
     void set_audio(AudioSink* sink) { audio_ = sink; }
     AudioSink* audio() const { return audio_; }
+    // Called (on a connection's thread) when a connection made a new virtual
+    // monitor; set before run().
+    void set_on_new_monitor(std::function<void()> f) { on_new_monitor_ = std::move(f); }
+    void new_monitor() const
+    {
+        if (on_new_monitor_)
+            on_new_monitor_();
+    }
 
     // Peer activation: the previous active peer is asked to disconnect, and
     // the call waits until it has released its compositor session.
@@ -114,6 +123,7 @@ public:
 private:
     ServerConfig cfg_;
     AudioSink* audio_ = nullptr;
+    std::function<void()> on_new_monitor_;
     void* stop_event_ = nullptr;  // winpr HANDLE
     std::mutex mx_;
     std::condition_variable active_cleared_;

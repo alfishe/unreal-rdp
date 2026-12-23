@@ -2,7 +2,8 @@
 # Runs the integration tests (tests/integration/*.sh) one after another, a
 # port of its own each, under a timeout, and prints a line per test: its
 # exit status, how long it took, the load average when it started and its
-# FAIL lines. Logs go to LOG_DIR/NAME.log. Exit status 1 if any failed.
+# FAIL lines (SKIP and its reason for a test that could not run here).
+# Logs go to LOG_DIR/NAME.log. Exit status 1 if any failed.
 #
 # Each test starts its own headless server; run on the test host, not
 # where a desktop session of yours runs on the same ports. The tests are
@@ -45,7 +46,10 @@ for n in "${names[@]}"; do
     PORT=$port timeout "$limit" bash "$t" "$build" >"$logs/$n.log" 2>&1
     rc=$?
     took=$(($(date +%s) - start))
-    if [ $rc -eq 0 ]; then
+    if [ $rc -eq 0 ] && grep -aq '^SKIP' "$logs/$n.log"; then
+        # passed nothing: it could not run here (missing tool, busy host)
+        res="SKIP $(grep -aE '^SKIP' "$logs/$n.log" | head -1 | cut -c7-126)"
+    elif [ $rc -eq 0 ]; then
         res=PASS
     elif [ $rc -eq 124 ]; then
         res="TIMEOUT after ${limit}s"

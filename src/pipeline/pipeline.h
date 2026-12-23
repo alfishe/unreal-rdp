@@ -140,7 +140,7 @@ private:
     bool count_failure();
     void copy_failed(GLuint tex, uint64_t pts_ns, GLuint src, bool encoder);
     void resend(bool new_encoders);
-    bool no_hardware_ = false;  // encoders made without NVENC until the size changes; PipeWire thread
+    bool no_hardware_ = false;  // encoders made without NVENC and MPP until the size changes; PipeWire thread
     void log_stats(uint64_t now);
 
     Config cfg_;

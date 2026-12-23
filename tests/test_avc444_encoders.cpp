@@ -21,8 +21,8 @@
 //   refine() has nothing to do after a frame with the view or after a
 //   copy_in().
 //
-// Needs a GPU (EGL) and ffmpeg, and NVENC or libx264.so.164 or
-// libopenh264.so.7 (each encoder checked where it is); skips (77) without
+// Needs a GPU (EGL) and ffmpeg, and NVENC or libx264 (164 or 165) or
+// libopenh264 (.8 or .7) (each encoder checked where it is); skips (77) without
 // them.
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
@@ -151,36 +151,48 @@ GLuint view_texture()
     return t;
 }
 
-std::vector<uint8_t> read_view(GLuint t)
+// the views as imported buffers have them: the same bytes, four a texel
+GLuint packed_texture()
 {
-    std::vector<uint8_t> out(static_cast<size_t>(kAW) * kAH * 3 / 2);
-    glBindTexture(GL_TEXTURE_RECTANGLE, t);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glGetTexImage(GL_TEXTURE_RECTANGLE, 0, GL_RED, GL_UNSIGNED_BYTE, out.data());
-    glBindTexture(GL_TEXTURE_RECTANGLE, 0);
-    return out;
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, kAW / 4, kAH * 3 / 2);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return t;
 }
 
-void test_split()
+void test_split(bool packed)
 {
+    const GLenum target = packed ? GL_TEXTURE_2D : GL_TEXTURE_RECTANGLE;
+    const GLenum format = packed ? GL_RGBA : GL_RED;
+    const int tex_w = packed ? kAW / 4 : kAW;
+    auto read = [&](GLuint t) {
+        std::vector<uint8_t> v(static_cast<size_t>(kAW) * kAH * 3 / 2);
+        glBindTexture(target, t);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glGetTexImage(target, 0, format, GL_UNSIGNED_BYTE, v.data());
+        glBindTexture(target, 0);
+        return v;
+    };
     Avc444SplitGl split;
-    CHECK(split.init());
+    CHECK(split.init(packed));
     const auto rgba = framebuffer(3);
     const GLuint src = upload(rgba);
-    const GLuint mt = view_texture(), at = view_texture();
+    const GLuint mt = packed ? packed_texture() : view_texture(), at = packed ? packed_texture() : view_texture();
     const auto src444 = yuv444(rgba);
     const std::vector<uint8_t> poison(static_cast<size_t>(kAW) * kAH * 3 / 2, 0x77);
     for (Avc444Version v : {Avc444Version::V1, Avc444Version::V2}) {
         // every byte written: what was there before must not show
         for (GLuint t : {mt, at}) {
-            glBindTexture(GL_TEXTURE_RECTANGLE, t);
+            glBindTexture(target, t);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTexSubImage2D(GL_TEXTURE_RECTANGLE, 0, 0, 0, kAW, kAH * 3 / 2, GL_RED, GL_UNSIGNED_BYTE, poison.data());
+            glTexSubImage2D(target, 0, 0, 0, tex_w, kAH * 3 / 2, format, GL_UNSIGNED_BYTE, poison.data());
         }
-        glBindTexture(GL_TEXTURE_RECTANGLE, 0);
+        glBindTexture(target, 0);
         CHECK(split.split(v, src, kSrcX, kSrcY, kW, kH, mt, at, kAW, kAH));
         glFinish();
-        const auto gm = read_view(mt), ga = read_view(at);
+        const auto gm = read(mt), ga = read(at);
         I420 rm, ra;
         avc444_split(v, planes444(src444), kAW, kAH, rm.planes(), ra.planes());
         const auto wm = rm.nv12(), wa = ra.nv12();
@@ -193,8 +205,8 @@ void test_split()
                 std::printf("  at %zu (row %zu, col %zu): main %d/%d aux %d/%d\n", i, i / kAW, i % kAW, gm[i], wm[i],
                             ga[i], wa[i]);
         }
-        std::printf("split v%d: main %d, aux %d bytes differ (worst %d)\n", v == Avc444Version::V1 ? 1 : 2, off_m,
-                    off_a, worst);
+        std::printf("split v%d%s: main %d, aux %d bytes differ (worst %d)\n", v == Avc444Version::V1 ? 1 : 2,
+                    packed ? " packed" : "", off_m, off_a, worst);
         CHECK_EQ(off_m, 0);
         CHECK_EQ(off_a, 0);
     }
@@ -272,7 +284,7 @@ bool write(const std::string& file, const std::vector<uint8_t>& d)
 }
 
 // an encoder under test: how to make one, its name for files and output;
-// nvenc: NVENC's own reference scheme (long-term references: the
+// nvenc: NVENC's reference scheme, which MPP shares (long-term references: the
 // auxiliary view's last picture kept however long ago); own_view: each view
 // predicts from its own last picture (OpenH264 only from the picture just
 // before, the other view's: its pictures are mostly intra, valid but big)
@@ -281,6 +293,9 @@ struct Kind
     const char* name;
     bool nvenc;
     bool own_view;
+    // the auxiliary view without a picture of its own starts intra (NVENC);
+    // else predicted from the main one (MPP)
+    bool intra_start;
     std::function<std::unique_ptr<Encoder>(const EncoderConfig&, PictureSink)> make;
 };
 
@@ -578,9 +593,9 @@ void test_adaptive(const Kind& k, Avc444Version v)
         // first one. The software codecs keep the last two pictures: the
         // view's own is gone after scrolling, their refines are mostly
         // intra blocks (only the decoded colour is checked for them)
-        CHECK_EQ(got[0].aux_type, 2);
+        CHECK_EQ(got[0].aux_type, k.intra_start ? 2 : 0);
         CHECK_EQ(got[5].aux_type, 0);
-        CHECK_EQ(got[7].aux_type, 2);
+        CHECK_EQ(got[7].aux_type, k.intra_start ? 2 : 0);
         CHECK(got[5].aux * 3 / 2 < got[0].aux);
         CHECK(got[7].aux * 2 > got[0].aux);
     }
@@ -625,11 +640,12 @@ int main()
     }
     const char* node = std::getenv("URDP_RENDER_NODE");
     EglContext egl;
-    if (!egl.init(node ? node : "/dev/dri/renderD128") || !egl.make_current()) {
+    if (!egl.init(node ? std::string(node) : urdp::default_render_node()) || !egl.make_current()) {
         std::printf("skipped: no GPU\n");
         return kSkip;
     }
-    test_split();
+    test_split(false);
+    test_split(true);
     bench_split();
     auto software = [](SoftwareKind sk) {
         return [sk](const EncoderConfig& c, PictureSink sink) -> std::unique_ptr<Encoder> {
@@ -637,16 +653,23 @@ int main()
         };
     };
     const Kind kinds[] = {
-        {"nvenc", true, true,
+        {"nvenc", true, true, true,
          [](const EncoderConfig& c, PictureSink sink) -> std::unique_ptr<Encoder> {
              return NvencGlEncoder::create(c, std::move(sink));
          }},
-        {"x264", false, true, software(SoftwareKind::X264)},
-        {"openh264", false, false, software(SoftwareKind::OpenH264)},
+        {"x264", false, true, false, software(SoftwareKind::X264)},
+        {"openh264", false, false, false, software(SoftwareKind::OpenH264)},
+#ifdef URDP_MPP
+        {"mpp", true, true, false, software(SoftwareKind::Mpp)},
+#endif
     };
-    const bool have[] = {true, x264_available(), openh264_available()};
+    const bool have[] = {true, x264_available(), openh264_available(),
+#ifdef URDP_MPP
+                         mpp_available(),
+#endif
+    };
     int checked = 0;
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < std::size(kinds); i++) {
         const Kind& k = kinds[i];
         const int before = g_failures;
         if (!have[i] || !test_encode(k, Avc444Version::V1, 8, false)) {

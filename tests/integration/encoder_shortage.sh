@@ -212,7 +212,9 @@ n=$(after_drop picture-transient)
 [ "$n" -ge 1 ]
 check $? "picture-transient: the client got pictures after the dropped frame ($n frames)"
 
-mid_stream picture-persistent URDP_TEST_PICTURE_FAIL=30:8
+# one band, one picture a frame: from the 10th, since a still desktop may
+# send fewer than 30 frames in the 6 s (GNOME 50 headless: 29)
+mid_stream picture-persistent URDP_TEST_PICTURE_FAIL=10:8
 l=$work/server-picture-persistent.log
 grep -aq "encoders made again in software" "$l" && grep -aqE "tile 0: .*(x264|OpenH264)" "$l"
 check $? "picture-persistent: encoders made again in software after three failed frames"

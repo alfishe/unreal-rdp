@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "check.h"
@@ -233,6 +234,102 @@ void test_confirmation(const std::string& address)
     g_object_unref(c);
 }
 
+// The shell's OverviewActive property: records what it is set to.
+struct FakeShell
+{
+    GDBusConnection* conn = nullptr;
+    unsigned object = 0;
+    bool open = false;
+    int closes = 0;
+
+    bool start(const std::string& address)
+    {
+        conn = connect(address);
+        static const char* xml = "<node><interface name='org.gnome.Shell'>"
+                                 "<property name='OverviewActive' type='b' access='readwrite'/>"
+                                 "</interface></node>";
+        GDBusNodeInfo* info = g_dbus_node_info_new_for_xml(xml, nullptr);
+        static const GDBusInterfaceVTable vt{
+            nullptr,
+            [](GDBusConnection*, const char*, const char*, const char*, const char*, GError**,
+               gpointer user) -> GVariant* {
+                return g_variant_new_boolean(static_cast<FakeShell*>(user)->open);
+            },
+            [](GDBusConnection*, const char*, const char*, const char*, const char*, GVariant* v, GError**,
+               gpointer user) -> gboolean {
+                auto* self = static_cast<FakeShell*>(user);
+                self->open = g_variant_get_boolean(v);
+                if (!self->open)
+                    self->closes++;
+                return TRUE;
+            },
+            {}};
+        object = g_dbus_connection_register_object(conn, "/org/gnome/Shell", info->interfaces[0], &vt, this,
+                                                   nullptr, nullptr);
+        g_dbus_node_info_unref(info);
+        GVariant* r = g_dbus_connection_call_sync(
+            conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+            g_variant_new("(su)", "org.gnome.Shell", 4u), G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000,
+            nullptr, nullptr);
+        guint32 reply = 0;
+        if (r) {
+            g_variant_get(r, "(u)", &reply);
+            g_variant_unref(r);
+        }
+        return object && reply == 1;
+    }
+    ~FakeShell()
+    {
+        if (conn) {
+            if (object)
+                g_dbus_connection_unregister_object(conn, object);
+            g_dbus_connection_close_sync(conn, nullptr, nullptr);
+            g_object_unref(conn);
+        }
+    }
+};
+
+// The overview the shell's startup animation keeps is closed once the
+// desktop has its first monitor; not before, and not with the A/B switch.
+void test_startup_overview(const std::string& address)
+{
+    FakeShell shell;
+    CHECK(shell.start(address));
+    SessionManager m;
+    CHECK(m.start(address, [] {}));
+    // no monitor yet: the shell's overview is left alone
+    shell.open = true;
+    wait_for([] { return false; });
+    CHECK(shell.open);
+    CHECK_EQ(shell.closes, 0);
+    // the first monitor: closed
+    m.first_monitor();
+    CHECK(wait_for([&] { return !shell.open; }));
+    // opened again in the window (the animation ran late): closed again
+    shell.open = true;
+    CHECK(wait_for([&] { return !shell.open; }));
+    m.stop();
+
+    // the next desktop's manager watches again
+    shell.open = true;
+    CHECK(m.start(address, [] {}));
+    m.first_monitor();
+    CHECK(wait_for([&] { return !shell.open; }));
+    m.stop();
+
+    // A/B: left open
+    setenv("URDP_AB_STARTUP_OVERVIEW", "1", 1);
+    shell.open = true;
+    const int closes = shell.closes;
+    CHECK(m.start(address, [] {}));
+    m.first_monitor();
+    wait_for([] { return false; });
+    CHECK(shell.open);
+    CHECK_EQ(shell.closes, closes);
+    m.stop();
+    unsetenv("URDP_AB_STARTUP_OVERVIEW");
+}
+
 }  // namespace
 
 int main()
@@ -247,6 +344,7 @@ int main()
     }
     test_interface(address);
     test_confirmation(address);
+    test_startup_overview(address);
     g_test_dbus_down(bus);
     g_object_unref(bus);
     return test_result();

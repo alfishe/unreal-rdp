@@ -2,6 +2,7 @@
 #include "capture/pipewire_stream.h"
 
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <time.h>
 
@@ -208,6 +209,9 @@ struct PipeWireCallbacks
         auto* self = static_cast<PipeWireStream*>(data);
         LOG_INFO("stream state: %s%s%s", pw_stream_state_as_string(state), error ? " - " : "",
                  error ? error : "");
+        if (state == PW_STREAM_STATE_ERROR && error && std::strstr(error, "no more input formats"))
+            LOG_ERR("the compositor has no buffer this GPU can import: with two GPUs it renders on the other "
+                    "one (packaging/udev/61-unreal-rdp-headless-nvidia.rules, docs/user/running.md)");
         if (state == PW_STREAM_STATE_ERROR && self->h_.on_error)
             self->h_.on_error();
     }
@@ -303,9 +307,15 @@ bool PipeWireStream::start(const Config& cfg, EglContext* egl, Handlers handlers
             LOG_ERR("cannot connect to PipeWire");
             break;
         }
+        // The node asked for or none. Left to itself WirePlumber links the
+        // stream to another video source (a camera, gamescope) when the node
+        // is not there or goes away, and the other side's stream may fail on
+        // our formats.
         stream_ = pw_stream_new(core_, "unreal-rdp",
                                 pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY,
-                                                  "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr));
+                                                  "Capture", PW_KEY_MEDIA_ROLE, "Screen",
+                                                  "node.dont-reconnect", "true",
+                                                  "node.dont-fallback", "true", nullptr));
         if (!stream_)
             break;
         pw_stream_add_listener(stream_, &listener_->hook, &kStreamEvents, this);

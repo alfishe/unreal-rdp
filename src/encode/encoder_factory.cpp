@@ -19,6 +19,8 @@ const char* backend_name(EncoderConfig::Backend b)
         return "auto";
     case EncoderConfig::Backend::Nvenc:
         return "nvenc";
+    case EncoderConfig::Backend::Mpp:
+        return "mpp";
     case EncoderConfig::Backend::X264:
         return "x264";
     case EncoderConfig::Backend::OpenH264:
@@ -52,6 +54,8 @@ EncoderCaps encoder_caps(EncoderConfig::Backend backend)
     std::vector<EncoderCaps> each;
     if (backend == B::Auto || backend == B::Nvenc)
         each.push_back(NvencGlEncoder::caps());
+    if (backend == B::Auto || backend == B::Mpp)
+        each.push_back(software_caps(SoftwareKind::Mpp));
     if (backend == B::Auto || backend == B::X264)
         each.push_back(software_caps(SoftwareKind::X264));
     if (backend == B::Auto || backend == B::OpenH264)
@@ -88,7 +92,19 @@ std::unique_ptr<Encoder> create_encoder(const EncoderConfig& cfg, PictureSink si
             return e;
         if (cfg.backend == B::Nvenc)
             return nullptr;
-        LOG_WARN("band %d: no NVENC, falling back to software", cfg.band);
+        if (cfg.backend == B::Auto && software_caps(SoftwareKind::Mpp).available)
+            LOG_INFO("band %d: no NVENC, using the Rockchip encoder", cfg.band);
+        else
+            LOG_WARN("band %d: no NVENC, falling back to software", cfg.band);
+    }
+    if ((cfg.backend == B::Auto && !cfg.no_hardware) || cfg.backend == B::Mpp) {
+        if (software_caps(SoftwareKind::Mpp).available) {
+            if (auto e = SoftwareGlEncoder::create(SoftwareKind::Mpp, cfg, sink))
+                return e;
+            LOG_WARN("band %d: no MPP encoder, falling back to software", cfg.band);
+        }
+        if (cfg.backend == B::Mpp)
+            return nullptr;
     }
     // AVC420 only, whatever cfg.avc444 says
     if (cfg.backend == B::Auto || cfg.backend == B::X264) {

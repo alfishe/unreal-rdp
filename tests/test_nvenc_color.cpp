@@ -244,7 +244,7 @@ int main()
     }
     const char* node = std::getenv("URDP_RENDER_NODE");
     EglContext egl;
-    if (!egl.init(node ? node : "/dev/dri/renderD128") || !egl.make_current()) {
+    if (!egl.init(node ? std::string(node) : urdp::default_render_node()) || !egl.make_current()) {
         std::printf("skipped: no GPU\n");
         return kSkip;
     }

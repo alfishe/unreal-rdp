@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// OpenH264, loaded at run time (libopenh264.so.7: the distribution's
+// OpenH264, loaded at run time (libopenh264.so.8 or .7: the distribution's
 // package or Cisco's binary). BSD licensed; about half of x264's speed (its
 // encoders share one thread pool, and its slices scale less).
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 
 #include <wels/codec_api.h>
@@ -20,20 +21,51 @@ struct OpenH264Library
 {
     int (*create)(ISVCEncoder**) = nullptr;
     void (*destroy)(ISVCEncoder*) = nullptr;
+    // 2.4 and 2.5: the structures without the PSNR fields 2.6 appended
+    bool layout_24 = false;
+};
+
+// The frame's bitstream as 2.4 and 2.5 write it: SLayerBSInfo without
+// rPsnr, so each layer, and what follows the array, sits earlier than in
+// the 2.6 headers. The other structures only grew at their end: a 2.4
+// library reads and writes the start of ours.
+struct LayerBSInfo24
+{
+    unsigned char uiTemporalId;
+    unsigned char uiSpatialId;
+    unsigned char uiQualityId;
+    EVideoFrameType eFrameType;
+    unsigned char uiLayerType;
+    int iSubSeqId;
+    int iNalCount;
+    int* pNalLengthInByte;
+    unsigned char* pBsBuf;
+};
+static_assert(sizeof(LayerBSInfo24) == offsetof(SLayerBSInfo, rPsnr), "2.4's layer is 2.6's without rPsnr");
+static_assert(offsetof(LayerBSInfo24, pBsBuf) == offsetof(SLayerBSInfo, pBsBuf));
+static_assert(offsetof(LayerBSInfo24, iNalCount) == offsetof(SLayerBSInfo, iNalCount));
+
+struct FrameBSInfo24
+{
+    int iLayerNum;
+    LayerBSInfo24 sLayerInfo[MAX_LAYER_NUM_OF_FRAME];
+    EVideoFrameType eFrameType;
+    int iFrameSizeInBytes;
+    long long uiTimeStamp;
 };
 
 // Loaded once and kept for the process lifetime. The C++ interface
-// (ISVCEncoder's vtable, the parameter structs) is that of the headers it
-// was built with (3rdparty/openh264): another major.minor is refused.
+// (ISVCEncoder's vtable) is the same from 2.4 to 2.6; the structures differ
+// as above. Another major.minor is refused.
 const OpenH264Library* openh264_library()
 {
     static const OpenH264Library* lib = []() -> const OpenH264Library* {
         void* h = nullptr;
-        for (const char* name : {"libopenh264.so.7", "libopenh264.so"})
+        for (const char* name : {"libopenh264.so.8", "libopenh264.so.7", "libopenh264.so"})
             if ((h = dlopen(name, RTLD_NOW | RTLD_LOCAL)))
                 break;
         if (!h) {
-            LOG_INFO("OpenH264: libopenh264.so.7 not found");
+            LOG_INFO("OpenH264: neither libopenh264.so.8 nor libopenh264.so.7 found");
             return nullptr;
         }
         using Version = OpenH264Version (*)();
@@ -45,12 +77,13 @@ const OpenH264Library* openh264_library()
             LOG_ERR("OpenH264: libopenh264 without its API");
             return nullptr;
         }
+        static_assert(OPENH264_MAJOR == 2 && OPENH264_MINOR == 6, "new headers: check the layouts taken");
         const OpenH264Version v = version();
-        if (v.uMajor != OPENH264_MAJOR || v.uMinor != OPENH264_MINOR) {
-            LOG_ERR("OpenH264: libopenh264 %u.%u.%u, built for %d.%d", v.uMajor, v.uMinor, v.uRevision,
-                    OPENH264_MAJOR, OPENH264_MINOR);
+        if (v.uMajor != 2 || v.uMinor < 4 || v.uMinor > 6) {
+            LOG_ERR("OpenH264: libopenh264 %u.%u.%u, takes 2.4 to 2.6", v.uMajor, v.uMinor, v.uRevision);
             return nullptr;
         }
+        l.layout_24 = v.uMinor < 6;
         LOG_INFO("OpenH264: libopenh264 %u.%u.%u", v.uMajor, v.uMinor, v.uRevision);
         return &l;
     }();
@@ -93,19 +126,40 @@ public:
         pic.uiTimeStamp = n_++ * 1000 / fps_;
         if (idr)
             enc_->ForceIntraFrame(true);
+        if (lib_->layout_24) {
+            FrameBSInfo24 info;
+            std::memset(&info, 0, sizeof info);
+            if (!encode_frame(&pic, &info))
+                return false;
+            return collect(info, out);
+        }
         SFrameBSInfo info;
         std::memset(&info, 0, sizeof info);
-        if (enc_->EncodeFrame(&pic, &info) != cmResultSuccess) {
+        if (!encode_frame(&pic, &info))
+            return false;
+        return collect(info, out);
+    }
+
+private:
+    bool encode_frame(SSourcePicture* pic, void* info)
+    {
+        if (enc_->EncodeFrame(pic, static_cast<SFrameBSInfo*>(info)) != cmResultSuccess) {
             LOG_ERR("OpenH264: EncodeFrame failed");
             return false;
         }
+        return true;
+    }
+
+    template <class Frame>
+    static bool collect(const Frame& info, std::vector<uint8_t>* out)
+    {
         if (info.eFrameType == videoFrameTypeSkip || info.eFrameType == videoFrameTypeInvalid) {
             LOG_ERR("OpenH264: skipped a picture");
             return false;
         }
         out->clear();
         for (int i = 0; i < info.iLayerNum; i++) {
-            const SLayerBSInfo& li = info.sLayerInfo[i];
+            const auto& li = info.sLayerInfo[i];
             size_t n = 0;
             for (int k = 0; k < li.iNalCount; k++)
                 n += static_cast<size_t>(li.pNalLengthInByte[k]);
@@ -114,7 +168,6 @@ public:
         return !out->empty();
     }
 
-private:
     const OpenH264Library* lib_;
     ISVCEncoder* enc_;
     int w_, h_, fps_;
@@ -138,7 +191,7 @@ std::unique_ptr<SoftwareCodec> make_openh264(const EncoderConfig& cfg, int width
     }
     int quiet = WELS_LOG_QUIET;
     enc->SetOption(ENCODER_OPTION_TRACE_LEVEL, &quiet);
-    SEncParamExt p;
+    SEncParamExt p{};  // a 2.4 library fills only the start
     enc->GetDefaultParams(&p);
     // capped: the camera's rate control; the screen content one raises the
     // QP by about 7 at most and stays far above the cap (16.7 Mbit/s for a

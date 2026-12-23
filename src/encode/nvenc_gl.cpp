@@ -65,6 +65,24 @@ bool cuda_ok(CUresult r, const char* what)
     return r == CUDA_SUCCESS;
 }
 
+// NVENC takes frames only from a GL context on NVIDIA's device: on another
+// GPU's (an integrated one given with --render-node) every session fails,
+// so none is tried. Known once a context is current; the render node is the
+// process's.
+bool gl_on_nvidia()
+{
+    static std::atomic<int> known{-1};
+    if (const int k = known.load(); k >= 0)
+        return k;
+    const char* vendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    if (!vendor)
+        return true;  // no context current: NVENC tells
+    const int k = std::strstr(vendor, "NVIDIA") != nullptr;
+    if (known.exchange(k) == -1 && !k)
+        LOG_INFO("NVENC: the GL context is on %s, not NVIDIA: no NVENC", vendor);
+    return k;
+}
+
 // The GL context must be current: the CUDA device is the one it renders on.
 // nullptr: no CUDA (no library, no device for the GL context) or A/B off; the
 // sessions then use the OpenGL device type.
@@ -427,6 +445,8 @@ void NvencGlEncoder::Impl::free_view(void* session, View& v)
 
 bool NvencGlEncoder::Impl::open()
 {
+    if (!gl_on_nvidia())
+        return false;
     NvencFunctions* lib = nvenc_library();
     if (!lib)
         return false;
@@ -580,6 +600,8 @@ EncoderCaps NvencGlEncoder::caps()
     std::lock_guard lk(mx);
     if (known.available)
         return known;
+    if (!gl_on_nvidia())
+        return {};
     NvencFunctions* lib = nvenc_library();
     if (!lib)
         return {};

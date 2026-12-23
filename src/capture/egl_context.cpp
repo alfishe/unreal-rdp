@@ -13,6 +13,37 @@
 
 namespace urdp {
 
+std::string default_render_node(std::string* driver)
+{
+    std::string first, first_driver;
+    for (int i = 128; i < 192; i++) {
+        const std::string name = "renderD" + std::to_string(i);
+        const std::string node = "/dev/dri/" + name;
+        if (access(node.c_str(), R_OK | W_OK) != 0)
+            continue;
+        char link[512];
+        const ssize_t n = readlink(("/sys/class/drm/" + name + "/device/driver").c_str(), link, sizeof link - 1);
+        std::string drv;
+        if (n > 0) {
+            link[n] = 0;
+            const char* slash = std::strrchr(link, '/');
+            drv = slash ? slash + 1 : link;
+        }
+        if (drv == "nvidia") {
+            if (driver)
+                *driver = drv;
+            return node;
+        }
+        if (first.empty()) {
+            first = node;
+            first_driver = drv;
+        }
+    }
+    if (driver)
+        *driver = first_driver;
+    return first.empty() ? "/dev/dri/renderD128" : first;
+}
+
 EglContext::~EglContext()
 {
     if (dpy_ != EGL_NO_DISPLAY) {

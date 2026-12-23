@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "auth/pam_auth.h"
+#include "capture/egl_context.h"
 #include "capture/mutter_session.h"
 #include "pipeline/pipeline.h"
 #include "rdp/server.h"
@@ -69,7 +70,7 @@ void usage(const char* prog)
                  "                       embedded: drawn into the video\n"
                  "                       hidden: not shown\n"
                  "  --bus-address ADDR   D-Bus of the console session (DBUS_SESSION_BUS_ADDRESS)\n"
-                 "  --render-node PATH   GPU render node (/dev/dri/renderD128)\n"
+                 "  --render-node PATH   GPU render node (default: NVIDIA's, else the first)\n"
                  "  --fps N              frame rate ceiling (144)\n"
                  "  --refresh HZ         virtual monitor refresh and frame rate (paced without\n"
                  "                       dropping early ones) for clients that ask for none;\n"
@@ -85,9 +86,10 @@ void usage(const char* prog)
                  "                       QP (harder pictures coarser, to the cap)\n"
                  "  --preset N           NVENC preset P1..P7 (1)\n"
                  "  --depth N            pictures in each encoder at once (2)\n"
-                 "  --encoder KIND       auto: NVENC if the GPU has it, else x264, else\n"
-                 "                       OpenH264 on the CPU (AVC420 only); nvenc, x264,\n"
-                 "                       openh264: that one (auto)\n"
+                 "  --encoder KIND       auto: NVENC if the GPU has it, else the Rockchip\n"
+                 "                       encoder, else x264, else OpenH264 on the CPU\n"
+                 "                       (AVC420 only); nvenc, mpp, x264, openh264: that\n"
+                 "                       one (auto)\n"
                  "  --h264-color MODE    bt709-full: BT.709, full range, what RDP clients\n"
                  "                       decode (default); nvenc: the driver's limited range,\n"
                  "                       washed out in clients (A/B tests)\n"
@@ -232,6 +234,8 @@ int main(int argc, char** argv)
                 cfg.encoder.backend = urdp::EncoderConfig::Backend::Auto;
             else if (std::strcmp(optarg, "nvenc") == 0)
                 cfg.encoder.backend = urdp::EncoderConfig::Backend::Nvenc;
+            else if (std::strcmp(optarg, "mpp") == 0)
+                cfg.encoder.backend = urdp::EncoderConfig::Backend::Mpp;
             else if (std::strcmp(optarg, "x264") == 0)
                 cfg.encoder.backend = urdp::EncoderConfig::Backend::X264;
             else if (std::strcmp(optarg, "openh264") == 0)
@@ -396,6 +400,12 @@ int main(int argc, char** argv)
         LOG_INFO("mirroring monitor %s of the console session", cfg.connector.c_str());
     }
 
+    if (cfg.render_node.empty()) {
+        std::string driver;
+        cfg.render_node = urdp::default_render_node(&driver);
+        LOG_INFO("render node %s (%s)", cfg.render_node.c_str(), driver.empty() ? "driver unknown" : driver.c_str());
+    }
+
     urdp::Server server(cfg);
     if (have_audio)
         server.set_audio(&audio_sink);
@@ -414,6 +424,9 @@ int main(int argc, char** argv)
     };
     std::thread desktop_thread;
     if (session == "headless") {
+        // the shell's startup animation runs with the first monitor; its
+        // overview is closed (SessionManager)
+        server.set_on_new_monitor([&manager] { manager.first_monitor(); });
         if (!manager.start(shell.bus_address(), on_logout))
             LOG_WARN("no session manager: Log Out will not work");
         desktop_thread = std::thread([&] {

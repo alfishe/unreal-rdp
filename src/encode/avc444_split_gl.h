@@ -28,7 +28,9 @@ public:
     Avc444SplitGl(const Avc444SplitGl&) = delete;
     Avc444SplitGl& operator=(const Avc444SplitGl&) = delete;
 
-    bool init();
+    // packed: the views are GL_TEXTURE_2D, GL_RGBA8, width / 4 x height * 3 / 2
+    // (the same bytes; imported buffers), written four bytes at a time
+    bool init(bool packed = false);
     // Writes the views of rows [src_y, src_y + band_h) and columns
     // [src_x, src_x + band_w) of `src` into main_tex and aux_tex (made by the caller:
     // GL_TEXTURE_RECTANGLE, GL_R8 immutable storage, width x height * 3 / 2),
@@ -37,6 +39,7 @@ public:
                int width, int height);
 
 private:
+    bool packed_ = false;
     GLuint program_ = 0;
     GLuint sampler_ = 0;
     GLint u_origin_ = -1, u_size_ = -1, u_aligned_ = -1, u_v2_ = -1;

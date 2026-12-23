@@ -3,6 +3,8 @@
 
 #include <gio/gio.h>
 
+#include <cstdlib>
+
 #include "util/log.h"
 
 namespace urdp {
@@ -15,6 +17,8 @@ constexpr const char* kPresencePath = "/org/gnome/SessionManager/Presence";
 constexpr const char* kDialogIface = "org.gnome.SessionManager.EndSessionDialog";
 constexpr const char* kDialogPath = "/org/gnome/SessionManager/EndSessionDialog";
 constexpr const char* kShellName = "org.gnome.Shell";
+constexpr const char* kShellPath = "/org/gnome/Shell";
+constexpr const char* kPropsIface = "org.freedesktop.DBus.Properties";
 
 // As gnome-shell knows them (its dbus-interfaces resources).
 constexpr const char* kXml =
@@ -146,6 +150,60 @@ struct SessionManagerCalls
             g_error_free(err);
         self->confirmed();
     }
+
+    // Arms the startup overview watch, on the manager's thread.
+    static gboolean arm_overview(gpointer user)
+    {
+        auto* self = static_cast<SessionManager*>(user);
+        if (self->overview_timer_)
+            return G_SOURCE_REMOVE;
+        self->overview_until_ =
+            g_get_monotonic_time() + int64_t(SessionManager::kStartupOverviewSeconds) * G_USEC_PER_SEC;
+        self->overview_asking_ = false;
+        self->overview_closed_ = false;
+        self->overview_timer_ = g_timeout_source_new(200);
+        g_source_set_callback(self->overview_timer_, overview_tick, self, nullptr);
+        g_source_attach(self->overview_timer_, self->ctx_);
+        return G_SOURCE_REMOVE;
+    }
+
+    // Every 200 ms in the startup window: is the overview open?
+    static gboolean overview_tick(gpointer user)
+    {
+        auto* self = static_cast<SessionManager*>(user);
+        if (g_get_monotonic_time() > self->overview_until_)
+            return G_SOURCE_REMOVE;
+        if (!self->overview_asking_) {
+            self->overview_asking_ = true;
+            g_dbus_connection_call(self->bus_, kShellName, kShellPath, kPropsIface, "Get",
+                                   g_variant_new("(ss)", kShellName, "OverviewActive"), G_VARIANT_TYPE("(v)"),
+                                   G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, nullptr, overview_got, self);
+        }
+        return G_SOURCE_CONTINUE;
+    }
+
+    static void overview_got(GObject* source, GAsyncResult* res, gpointer user)
+    {
+        auto* self = static_cast<SessionManager*>(user);
+        self->overview_asking_ = false;
+        GVariant* r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, nullptr);
+        if (!r)
+            return;  // no shell on the bus
+        GVariant* v = nullptr;
+        g_variant_get(r, "(v)", &v);
+        const bool open = g_variant_is_of_type(v, G_VARIANT_TYPE_BOOLEAN) && g_variant_get_boolean(v);
+        g_variant_unref(v);
+        g_variant_unref(r);
+        if (!open)
+            return;
+        // asked again while it hides (200 ms): said once
+        if (!self->overview_closed_)
+            LOG_INFO("closing the overview the shell opened at its start");
+        self->overview_closed_ = true;
+        g_dbus_connection_call(self->bus_, kShellName, kShellPath, kPropsIface, "Set",
+                               g_variant_new("(ssv)", kShellName, "OverviewActive", g_variant_new_boolean(FALSE)),
+                               nullptr, G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, nullptr, nullptr, nullptr);
+    }
 };
 
 SessionManager::~SessionManager() { stop(); }
@@ -202,6 +260,12 @@ bool SessionManager::start(const std::string& bus_address, std::function<void()>
         stop();
         return false;
     }
+    const char* keep = getenv("URDP_AB_STARTUP_OVERVIEW");
+    keep_startup_overview_ = keep && *keep && *keep != '0';
+    if (keep_startup_overview_)
+        LOG_INFO("A/B: the shell's startup overview is left open (URDP_AB_STARTUP_OVERVIEW)");
+    std::lock_guard lk(mx_);
+    overview_armed_ = false;
     loop_ = g_main_loop_new(ctx_, FALSE);
     thread_ = std::thread([this] {
         g_main_context_push_thread_default(ctx_);
@@ -211,14 +275,33 @@ bool SessionManager::start(const std::string& bus_address, std::function<void()>
     return true;
 }
 
+void SessionManager::first_monitor()
+{
+    std::lock_guard lk(mx_);
+    if (!loop_ || overview_armed_ || keep_startup_overview_)
+        return;
+    overview_armed_ = true;
+    // always on the manager's thread (g_main_context_invoke could run it here)
+    GSource* s = g_idle_source_new();
+    g_source_set_callback(s, SessionManagerCalls::arm_overview, this, nullptr);
+    g_source_attach(s, ctx_);
+    g_source_unref(s);
+}
+
 void SessionManager::stop()
 {
+    std::lock_guard lk(mx_);
     if (loop_) {
         g_main_loop_quit(loop_);
         if (thread_.joinable())
             thread_.join();
         g_main_loop_unref(loop_);
         loop_ = nullptr;
+    }
+    if (overview_timer_) {
+        g_source_destroy(overview_timer_);
+        g_source_unref(overview_timer_);
+        overview_timer_ = nullptr;
     }
     if (bus_) {
         if (dialog_signal_)

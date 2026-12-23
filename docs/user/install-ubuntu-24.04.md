@@ -14,7 +14,8 @@ to the client's refreshes. With mutter-rt, nothing the GNOME shell does
 (GC, overview, extensions) can delay a frame of the applications in the
 session.
 
-Only Ubuntu 24.04 LTS (GNOME 46) is supported for now.
+This page is for Ubuntu 24.04 LTS (GNOME 46); for Ubuntu 26.04 LTS (GNOME 50)
+see [install-ubuntu-26.04.md](install-ubuntu-26.04.md).
 
 ## 1. System
 

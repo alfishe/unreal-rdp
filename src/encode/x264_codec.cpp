@@ -18,9 +18,6 @@
 namespace urdp {
 namespace {
 
-#define URDP_STR2(x) #x
-#define URDP_STR(x) URDP_STR2(x)
-
 struct X264Library
 {
     int (*param_default_preset)(x264_param_t*, const char*, const char*) = nullptr;
@@ -30,29 +27,41 @@ struct X264Library
     void (*picture_init)(x264_picture_t*) = nullptr;
 };
 
-// Loaded once and kept for the process lifetime. x264's API holds within
-// one build number (X264_BUILD, in the library's name and in its open
-// function's): another one is not loaded.
+// x264's API holds within one build number (X264_BUILD, in the library's
+// name and in its open function's). These builds have the API of the header
+// in 3rdparty/x264 (164) to the byte: 165 only adds CPU flags for AArch64
+// and LoongArch (Ubuntu 24.04 ships 164, 26.04 165). Another build is not
+// loaded.
+static_assert(X264_BUILD == 164, "a new x264.h: check which builds share its API");
+constexpr int kX264Builds[] = {X264_BUILD, 165};
+
+// Loaded once and kept for the process lifetime.
 const X264Library* x264_library()
 {
     static const X264Library* lib = []() -> const X264Library* {
-        const std::string so = "libx264.so." URDP_STR(X264_BUILD);
-        void* h = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+        void* h = nullptr;
+        int build = 0;
+        for (int b : kX264Builds)
+            if ((h = dlopen(("libx264.so." + std::to_string(b)).c_str(), RTLD_NOW | RTLD_LOCAL))) {
+                build = b;
+                break;
+            }
         if (!h) {
-            LOG_INFO("x264: %s not found", so.c_str());
+            LOG_INFO("x264: neither libx264.so.%d nor libx264.so.%d found", kX264Builds[0], kX264Builds[1]);
             return nullptr;
         }
+        const std::string open_name = "x264_encoder_open_" + std::to_string(build);
         static X264Library l;
         l.param_default_preset = reinterpret_cast<decltype(l.param_default_preset)>(dlsym(h, "x264_param_default_preset"));
-        l.open = reinterpret_cast<decltype(l.open)>(dlsym(h, "x264_encoder_open_" URDP_STR(X264_BUILD)));
+        l.open = reinterpret_cast<decltype(l.open)>(dlsym(h, open_name.c_str()));
         l.encode = reinterpret_cast<decltype(l.encode)>(dlsym(h, "x264_encoder_encode"));
         l.close = reinterpret_cast<decltype(l.close)>(dlsym(h, "x264_encoder_close"));
         l.picture_init = reinterpret_cast<decltype(l.picture_init)>(dlsym(h, "x264_picture_init"));
         if (!l.param_default_preset || !l.open || !l.encode || !l.close || !l.picture_init) {
-            LOG_ERR("x264: %s without the API of build %d", so.c_str(), X264_BUILD);
+            LOG_ERR("x264: libx264.so.%d without the API of build %d", build, build);
             return nullptr;
         }
-        LOG_INFO("x264: %s", so.c_str());
+        LOG_INFO("x264: libx264.so.%d", build);
         return &l;
     }();
     return lib;

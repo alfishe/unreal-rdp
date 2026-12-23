@@ -17,6 +17,13 @@ pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET
   egl gl gbm libdrm
   ffnvcodec)
 find_package(Threads REQUIRED)
+# the Rockchip hardware encoder, on boards with MPP installed
+pkg_check_modules(MPP IMPORTED_TARGET rockchip_mpp)
+# builds for such a board set this: without MPP the server would encode on the CPU without a word
+option(URDP_REQUIRE_MPP "Fail unless the Rockchip hardware encoder is built in" OFF)
+if(URDP_REQUIRE_MPP AND NOT MPP_FOUND)
+  message(FATAL_ERROR "URDP_REQUIRE_MPP is set, but pkg-config finds no rockchip_mpp (MPP headers missing?)")
+endif()
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
@@ -96,7 +103,13 @@ add_executable(unreal-rdp
   src/session/runtime_files.cpp
   src/session/session_manager.cpp
   src/session/session_procs.cpp)
-target_link_libraries(unreal-rdp PRIVATE urdp_core urdp_pam PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
+if(MPP_FOUND)
+  add_library(urdp_mpp STATIC src/encode/mpp_codec.cpp)
+  target_compile_definitions(urdp_mpp PUBLIC URDP_MPP=1)
+  target_link_libraries(urdp_mpp PUBLIC urdp_core PkgConfig::DEPS PkgConfig::MPP)
+  set(URDP_MPP_LIB urdp_mpp)
+endif()
+target_link_libraries(unreal-rdp PRIVATE ${URDP_MPP_LIB} urdp_core urdp_pam PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
 # x264's and OpenH264's APIs only: the libraries are loaded at run time
 target_include_directories(unreal-rdp PRIVATE 3rdparty/x264 3rdparty/openh264)
 
@@ -188,7 +201,7 @@ if(BUILD_TESTING)
   add_executable(test_avc444_encoders tests/test_avc444_encoders.cpp src/encode/nvenc_gl.cpp
                  src/encode/software_gl.cpp src/encode/x264_codec.cpp src/encode/openh264_codec.cpp
                  src/encode/avc444_split_gl.cpp src/capture/egl_context.cpp)
-  target_link_libraries(test_avc444_encoders PRIVATE urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(test_avc444_encoders PRIVATE ${URDP_MPP_LIB} urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
   target_include_directories(test_avc444_encoders PRIVATE tests 3rdparty/x264 3rdparty/openh264)
   add_test(NAME avc444_encoders COMMAND test_avc444_encoders)
   set_tests_properties(avc444_encoders PROPERTIES SKIP_RETURN_CODE 77)
@@ -197,7 +210,7 @@ if(BUILD_TESTING)
   add_executable(test_software_gl tests/test_software_gl.cpp src/encode/software_gl.cpp src/encode/x264_codec.cpp
                  src/encode/openh264_codec.cpp src/encode/encoder_factory.cpp
                  src/encode/nvenc_gl.cpp src/encode/avc444_split_gl.cpp src/capture/egl_context.cpp)
-  target_link_libraries(test_software_gl PRIVATE urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(test_software_gl PRIVATE ${URDP_MPP_LIB} urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
   target_include_directories(test_software_gl PRIVATE tests 3rdparty/x264 3rdparty/openh264)
   add_test(NAME software_gl COMMAND test_software_gl)
   set_tests_properties(software_gl PROPERTIES SKIP_RETURN_CODE 77)
@@ -206,9 +219,14 @@ if(BUILD_TESTING)
   add_executable(test_bitrate_cap tests/test_bitrate_cap.cpp src/encode/software_gl.cpp src/encode/x264_codec.cpp
                  src/encode/openh264_codec.cpp src/encode/encoder_factory.cpp
                  src/encode/nvenc_gl.cpp src/encode/avc444_split_gl.cpp src/capture/egl_context.cpp)
-  target_link_libraries(test_bitrate_cap PRIVATE urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(test_bitrate_cap PRIVATE ${URDP_MPP_LIB} urdp_core PkgConfig::DEPS Threads::Threads ${CMAKE_DL_LIBS})
   target_include_directories(test_bitrate_cap PRIVATE tests 3rdparty/x264 3rdparty/openh264)
   add_test(NAME bitrate_cap COMMAND test_bitrate_cap)
+  # the integration tests' picture reader fails instead of hanging without a dump
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_FOUND)
+    add_test(NAME main_view COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lib/main_view_test.sh)
+  endif()
   set_tests_properties(bitrate_cap PROPERTIES SKIP_RETURN_CODE 77)
   # sanitizer builds (tests/fuzz/README.md): leaks in system libraries
   # are suppressed one by one, ours fail the test

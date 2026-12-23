@@ -12,8 +12,8 @@
 //   (tests/test_avc444_encoders.cpp checks their views); auto gives NVENC
 //   where there is one, else x264, else OpenH264.
 //
-// Needs a GPU (EGL, OpenGL 4.3), ffmpeg and libx264.so.164 or
-// libopenh264.so.7; skips (77) without them.
+// Needs a GPU (EGL, OpenGL 4.3), ffmpeg and libx264 (164 or 165) or
+// libopenh264 (.8 or .7); skips (77) without them.
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -128,7 +128,10 @@ bool has_idr(const std::vector<uint8_t>& d)
     return false;
 }
 
-const char* kind_name(SoftwareKind k) { return k == SoftwareKind::X264 ? "x264" : "OpenH264"; }
+const char* kind_name(SoftwareKind k)
+{
+    return k == SoftwareKind::X264 ? "x264" : k == SoftwareKind::OpenH264 ? "OpenH264" : "MPP";
+}
 
 void test_colours(SoftwareKind kind)
 {
@@ -371,9 +374,12 @@ void test_caps()
             CHECK(any.max_macroblocks && any.max_macroblocks <= c.max_macroblocks);
         CHECK(any.min_width >= c.min_width && any.min_height >= c.min_height);
     }
-    // software knows no engine count: the bands follow NVENC's where it is
+    // software knows no engine count: the bands follow the hardware's where
+    // there is one
     CHECK_EQ(software_caps(SoftwareKind::X264).engines, 0);
-    CHECK_EQ(any.engines, nv.available ? nv.engines : 0);
+    const EncoderCaps mpp = software_caps(SoftwareKind::Mpp);
+    const int hw_engines = nv.available ? nv.engines : mpp.available ? mpp.engines : 0;
+    CHECK_EQ(any.engines, hw_engines);
     setenv("URDP_TEST_ENCODER_CAPS", "1920x1080", 1);
     const EncoderCaps narrow = encoder_caps(EncoderConfig::Backend::Auto);
     unsetenv("URDP_TEST_ENCODER_CAPS");
@@ -389,6 +395,9 @@ void test_factory()
     const bool x264 = x264_available(), oh264 = openh264_available();
     // the software encoder auto falls back to
     const char* fallback = x264 ? "x264" : "OpenH264";
+    // what auto takes without NVENC
+    const bool mpp = software_caps(SoftwareKind::Mpp).available;
+    const char* without_nvenc = mpp ? "MPP" : fallback;
     EncoderConfig cfg;
     cfg.width = 640;
     cfg.height = 64;
@@ -423,7 +432,7 @@ void test_factory()
         CHECK(hw->avc444());
         CHECK(named(any, "NVENC"));
     } else {
-        CHECK(named(any, fallback));
+        CHECK(named(any, without_nvenc));
     }
     std::printf("encoders: nvenc %s, auto %s\n", hw ? hw->name() : "none", any ? any->name() : "none");
 
@@ -442,6 +451,14 @@ void test_factory()
     } else {
         std::printf("NVENC takes 8192 wide: fallback not checked\n");
     }
+    // below MPP's smallest (it crashed there): refused, not tried
+    if (mpp) {
+        EncoderConfig low;
+        low.width = 64;
+        low.height = 16;
+        low.backend = EncoderConfig::Backend::Mpp;
+        CHECK(create_encoder(low, c.sink()) == nullptr);
+    }
 }
 
 }  // namespace
@@ -454,13 +471,13 @@ int main()
     }
     const char* node = std::getenv("URDP_RENDER_NODE");
     EglContext egl;
-    if (!egl.init(node ? node : "/dev/dri/renderD128") || !egl.make_current()) {
+    if (!egl.init(node ? std::string(node) : urdp::default_render_node()) || !egl.make_current()) {
         std::printf("skipped: no GPU\n");
         return kSkip;
     }
     const bool x264 = x264_available(), oh264 = openh264_available();
     if (!x264 && !oh264) {
-        std::printf("skipped: neither libx264.so.164 nor libopenh264.so.7\n");
+        std::printf("skipped: neither libx264 nor libopenh264\n");
         return kSkip;
     }
     for (auto [kind, have] : {std::pair{SoftwareKind::X264, x264}, std::pair{SoftwareKind::OpenH264, oh264}}) {
@@ -471,6 +488,12 @@ int main()
         test_colours(kind);
         test_sequence(kind);
     }
+#ifdef URDP_MPP
+    if (mpp_available()) {
+        test_colours(SoftwareKind::Mpp);
+        test_sequence(SoftwareKind::Mpp);
+    }
+#endif
     test_factory();
     test_caps();
     return test_result();

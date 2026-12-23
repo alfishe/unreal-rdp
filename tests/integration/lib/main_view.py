@@ -36,6 +36,12 @@ def pictures(path):
 def main():
     dump, surface, out, size = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
     path = os.path.join(dump, "%s-" + surface + ".h264")
+    # a caller computes the size from the stream (ffprobe): without one it
+    # is 0, and reading 0 bytes a picture never ends
+    if size <= 0:
+        sys.exit("surface %s: picture size %d (no stream?)" % (surface, size))
+    if not os.path.exists(path % "both"):
+        sys.exit("surface %s: no %s" % (surface, path % "both"))
     views = pictures(path % "surface")
     aux = len(pictures(path % "aux"))
     main_picture = []

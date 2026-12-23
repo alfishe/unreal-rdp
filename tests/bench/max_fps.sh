@@ -28,6 +28,8 @@
 #        RESULTS (scratch/bench/max_fps.tsv), SERVER_ARGS (extra options)
 #        TLS_CERT, TLS_KEY (default: ~/.config/unreal-rdp/tls.{crt,key})
 #        PORT (3410), KEEP=1 keeps the work directory
+#        WORK=DIR: the work directory (made if missing, kept), SIZE/app.log
+#          has the test app's own frame rate ("motion: N fps" every 2 s)
 #        CLIENT=external: no urdpc-probe here; waits (60 s) for a client from
 #          another machine, for client side benchmarks (unreal-rdp-client's
 #          tests/bench/decode.sh), and reports the server side only. Needs
@@ -48,8 +50,13 @@ external=${CLIENT:-}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 results=${RESULTS:-$root/scratch/bench/max_fps.tsv}
 mkdir -p "$root/scratch" "$(dirname "$results")"
-work=$(mktemp -d "$root/scratch/max_fps.XXXXXX")
-[ -n "${KEEP:-}" ] || trap 'rm -rf "$work"' EXIT
+if [ -n "${WORK:-}" ]; then
+    work=$WORK
+    mkdir -p "$work"
+else
+    work=$(mktemp -d "$root/scratch/max_fps.XXXXXX")
+    [ -n "${KEEP:-}" ] || trap 'rm -rf "$work"' EXIT
+fi
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 
 # numbers of an unoptimised build mean nothing

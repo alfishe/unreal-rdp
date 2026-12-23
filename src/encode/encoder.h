@@ -88,11 +88,12 @@ struct EncoderConfig
     int fps = 60;    // pictures a second: the cap's time base
     int preset = 1;  // NVENC P1 (fastest) .. P7
     int depth = 2;   // pictures that may be in the encoder at once
-    // Which encoder: Auto takes NVENC if the GPU has it, else x264, else
-    // OpenH264 on the CPU (encode/encoder_factory.h)
-    enum class Backend { Auto, Nvenc, X264, OpenH264 };
+    // Which encoder: Auto takes NVENC if the GPU has it, else the Rockchip
+    // encoder (MPP), else x264, else OpenH264 on the CPU
+    // (encode/encoder_factory.h)
+    enum class Backend { Auto, Nvenc, Mpp, X264, OpenH264 };
     Backend backend = Backend::Auto;
-    // Auto without the hardware encoder (NVENC): the pipeline's failed
+    // Auto without the hardware encoders (NVENC, MPP): the pipeline's failed
     // pictures in a row (out of memory mid-stream, the GPU shared with others)
     bool no_hardware = false;
     int bands = 1;       // bands of the frame (software: each band's share of the CPUs)

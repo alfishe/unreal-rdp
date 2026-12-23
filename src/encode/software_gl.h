@@ -18,6 +18,10 @@
 // The codec libraries are loaded at run time, as the NVIDIA driver's
 // encoder is: nothing of them is needed to build, or to run on a GPU with
 // an encoder.
+//
+// The Rockchip hardware encoder (encode/mpp_codec.cpp, built where MPP is
+// installed) uses the same queue: it brings its own inputs, GPU memory the
+// shader writes and the encoder reads, so nothing is read back.
 #pragma once
 
 #include <cstdint>
@@ -38,16 +42,36 @@ public:
     // width x height / 2 interleaved, both with stride width); an IDR if
     // idr, else a P picture (from the last one or two pictures with
     // AVC444). False on failure (logged).
-    virtual bool encode(const uint8_t* y, const uint8_t* uv, bool idr, std::vector<uint8_t>* out) = 0;
+    virtual bool encode(const uint8_t* y, const uint8_t* uv, bool idr, std::vector<uint8_t>* out)
+    {
+        return false;
+    }
+    // A hardware codec's own inputs instead of encode(): input() is an RGBA8
+    // GL_TEXTURE_2D holding at least width x height * 3 / 2 bytes (NV12, four
+    // bytes a texel) for a slot
+    // (below cfg.depth) and view (0 main, 1 auxiliary), 0 on failure; GL
+    // thread. encode_input() encodes what was drawn into it.
+    virtual bool own_inputs() const { return false; }
+    virtual uint32_t input(int slot, int view) { return 0; }
+    virtual bool encode_input(int slot, int view, bool idr, std::vector<uint8_t>* out) { return false; }
 };
 
-enum class SoftwareKind { X264, OpenH264 };
+// Mpp: hardware, only where built with it
+enum class SoftwareKind { X264, OpenH264, Mpp };
 
 // The codec for a band of width x height (aligned to 16), or nullptr if its
 // library is missing or of another version, or it fails (logged). With
 // cfg.avc444 it keeps two reference pictures.
 std::unique_ptr<SoftwareCodec> make_x264(const EncoderConfig& cfg, int width, int height);
 std::unique_ptr<SoftwareCodec> make_openh264(const EncoderConfig& cfg, int width, int height);
+#ifdef URDP_MPP
+std::unique_ptr<SoftwareCodec> make_mpp(const EncoderConfig& cfg, int width, int height);
+bool mpp_available();
+// MPP crashes (64x16) or writes a broken stream below this: measured on
+// RK3588, MPP has no query for it
+constexpr int kMppMinWidth = 64, kMppMinHeight = 48;
+int mpp_encoder_cores();
+#endif
 // Whether the library can be loaded.
 bool x264_available();
 bool openh264_available();

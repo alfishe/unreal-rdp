@@ -3,6 +3,7 @@
 | Page | Covers |
 |---|---|
 | [install-ubuntu-24.04.md](install-ubuntu-24.04.md) | Installing the server side on Ubuntu 24.04 LTS: unreal-rdp, optionally mutter-rt, and the client |
+| [install-ubuntu-26.04.md](install-ubuntu-26.04.md) | The same on Ubuntu 26.04 LTS (GNOME 50): mutter-rt and gnome-shell-rt as packages, the udev rule for two-GPU machines |
 | [running.md](running.md) | First setup (certificate, PAM, packages), starting the server for daily use, connecting, stopping, what to do after a crash |
 | [options.md](options.md) | Every command line option, environment variable and file the server uses, and what a connection gets from the client's side |
 | [tuning/](tuning/README.md) | Host settings that change latency, A/V sync and reliability: PipeWire, GPU, encoder, key repeat, power, network, and what to watch in the logs |

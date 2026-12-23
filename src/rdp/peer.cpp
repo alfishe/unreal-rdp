@@ -605,6 +605,8 @@ bool Peer::start_session()
         mutter_ = std::make_unique<MutterSession>();
         if (!mutter_->start(mc, [this] { request_disconnect(); }))
             return false;
+        if (pc.virtual_monitor)
+            server_->new_monitor();
     }
     pc.node = mutter_->pipewire_node();
     pipeline_ = std::make_unique<Pipeline>();

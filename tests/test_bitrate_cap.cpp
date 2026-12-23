@@ -172,11 +172,11 @@ int main()
 {
     const char* node = std::getenv("URDP_RENDER_NODE");
     EglContext egl;
-    if (!egl.init(node ? node : "/dev/dri/renderD128") || !egl.make_current()) {
+    if (!egl.init(node ? std::string(node) : urdp::default_render_node()) || !egl.make_current()) {
         std::printf("skipped: no GPU\n");
         return kSkip;
     }
-    const bool any = x264_available() || openh264_available() ||
+    const bool any = software_caps(SoftwareKind::Mpp).available || x264_available() || openh264_available() ||
                      NvencGlEncoder::create([] {
                          EncoderConfig c;
                          c.width = 64;
@@ -188,6 +188,7 @@ int main()
         return kSkip;
     }
     for (auto [b, what] : {std::tuple{EncoderConfig::Backend::Nvenc, "NVENC"},
+                           std::tuple{EncoderConfig::Backend::Mpp, "MPP"},
                            std::tuple{EncoderConfig::Backend::X264, "x264"},
                            std::tuple{EncoderConfig::Backend::OpenH264, "OpenH264"}})
         test_backend(b, what);

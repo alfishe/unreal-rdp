@@ -116,8 +116,10 @@ connects to other RDP servers. Together they add:
   applications' frames. At 240 Hz: 0 dropped frames instead of up to 33
   per 40 s.
 
-Installing the server side on Ubuntu 24.04 LTS, with or without mutter-rt:
-[install-ubuntu-24.04.md](https://github.com/alfishe/unreal-rdp/blob/main/docs/user/install-ubuntu-24.04.md).
+Installing the server side, with or without mutter-rt: on Ubuntu 24.04 LTS
+[install-ubuntu-24.04.md](https://github.com/alfishe/unreal-rdp/blob/main/docs/user/install-ubuntu-24.04.md),
+on Ubuntu 26.04 LTS (GNOME 50)
+[install-ubuntu-26.04.md](https://github.com/alfishe/unreal-rdp/blob/main/docs/user/install-ubuntu-26.04.md).
 
 ## Features
 
@@ -153,7 +155,7 @@ Ubuntu 24.04 packages: `cmake ninja-build g++ pkg-config freerdp3-dev
 libpipewire-0.3-dev libglib2.0-dev libgbm-dev libegl-dev libgl-dev
 libdrm-dev libffmpeg-nvenc-dev libpam0g-dev`, plus the NVIDIA driver for
 NVENC. Optional at run time: `libx264-164` and `libopenh264-7` for the
-CPU encoders.
+CPU encoders (on 26.04 `libx264-165` and `libopenh264-8`).
 
 ```sh
 cmake -S . -B build -G Ninja

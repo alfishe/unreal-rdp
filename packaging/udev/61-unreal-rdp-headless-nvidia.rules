@@ -1,0 +1,11 @@
+# Headless GNOME sessions (unreal-rdp --session headless) render on NVIDIA's
+# GPU on a machine with another GPU too (a laptop with an integrated one).
+# The server imports the compositor's buffers on the GPU it encodes on
+# (NVENC: NVIDIA's); the compositor offers buffers of its own GPU, and
+# another GPU's cannot be imported. Headless mutter takes its primary GPU
+# among the render nodes, the tagged one first; the desktop at the console
+# looks at the card nodes and does not see this tag.
+# Install as /etc/udev/rules.d/61-unreal-rdp-headless-nvidia.rules, then
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --action=change --subsystem-match=drm
+SUBSYSTEM=="drm", KERNEL=="renderD*", DRIVERS=="nvidia", TAG+="mutter-device-preferred-primary"

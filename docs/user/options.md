@@ -29,7 +29,7 @@ one server per user on its own port.
 | `--no-resize` | | Headless: the desktop keeps the size the client connected with, and the client scales it (no display control). |
 | `--no-secrets-forward` | | Headless: the session's bus starts its own secret service instead of using the user's keyring. |
 | `--no-documents-forward` | | Headless: the session's bus starts its own document portal instead of using the user's; it cannot mount its files, so sandboxed applications (snaps) cannot open files. |
-| `--render-node PATH` | `/dev/dri/renderD128` | The GPU render node for import and encoding. |
+| `--render-node PATH` | NVIDIA's, else the first | The GPU render node for import and encoding. NVENC needs NVIDIA's: on a laptop with an integrated GPU as well, that is usually not `renderD128`. |
 
 One connection is active at a time. A headless desktop outlives its
 connection: when a client disconnects or the link drops, the applications
@@ -49,7 +49,7 @@ the server's environment sets it.
 
 | Option | Default | |
 |---|---|---|
-| `--encoder KIND` | auto | `auto`: NVENC if the GPU has it, else x264, else OpenH264 (OpenH264: AVC420 only). `nvenc`, `x264`, `openh264`: that one. |
+| `--encoder KIND` | auto | `auto`: NVENC if the GPU has it, else the Rockchip encoder (MPP, builds made where `rockchip_mpp` is installed), else x264, else OpenH264 (OpenH264: AVC420 only). `nvenc`, `mpp`, `x264`, `openh264`: that one. |
 | `--fps N` | 144 | Frame rate ceiling. |
 | `--refresh HZ` | 60 | The virtual monitor's refresh and frame rate for clients that do not ask for one. urdpc asks for its display's rate. At most `--fps`. |
 | `--keep-rate-limit` | | Headless: keep the compositor's own frame rate limit at the monitor refresh. It drops frames that come a little early, so fewer frames than the refresh rate are sent. |

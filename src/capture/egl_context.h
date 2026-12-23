@@ -18,6 +18,13 @@ struct gbm_device;
 
 namespace urdp {
 
+// The render node to work on when none is given: NVIDIA's if there is one
+// (NVENC encodes only from a GL context on NVIDIA's device, and on a
+// machine with an integrated GPU too, a laptop, that one is usually not
+// renderD128), else the first one. *driver: its kernel driver ("nvidia",
+// "i915", ...; empty if unknown).
+std::string default_render_node(std::string* driver = nullptr);
+
 struct DmaBufPlane
 {
     int fd = -1;

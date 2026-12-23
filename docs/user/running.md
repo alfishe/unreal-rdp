@@ -12,8 +12,20 @@
   password too.
 - Sound: PipeWire with its PulseAudio server (pipewire-pulse) in the
   user's session.
-- Video: the NVIDIA driver for NVENC. Without NVENC, install `libx264-164`
-  (x264) or `libopenh264-7` (OpenH264) for encoding on the CPU.
+- Video: the NVIDIA driver for NVENC. Without NVENC, install x264
+  (`libx264-164` on Ubuntu 24.04, `libx264-165` on 26.04) or OpenH264
+  (`libopenh264-7`, `libopenh264-8`) for encoding on the CPU.
+- Two GPUs (a laptop with an integrated GPU and an NVIDIA one): the
+  server works on NVIDIA's (`--render-node`), and the compositor must
+  render on the same one, since a buffer of one GPU cannot be imported on
+  the other. For `--session headless`, install
+  `packaging/udev/61-unreal-rdp-headless-nvidia.rules` (how is in the
+  file): the headless session then renders on NVIDIA's GPU, the desktop at
+  the console is not affected. Without it the stream fails at once ("no
+  more input formats" in the log). `--session console` mirrors the
+  console's desktop on whichever GPU it renders: give that one's render
+  node with `--render-node` (x264 or OpenH264 encode if it is not
+  NVIDIA's).
 - For `--session console`: a GNOME session on Wayland logged in at the
   console. For `--session headless`: GNOME installed. No one needs to be
   logged in.

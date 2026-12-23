@@ -52,6 +52,7 @@ struct SoftwareGlEncoder::Impl
     EncoderConfig cfg;
     PictureSink sink;
     std::unique_ptr<SoftwareCodec> codec;
+    bool own_inputs = false;  // the codec's textures: no read-back
     std::string name;
     int enc_w = 0, enc_h = 0;
     Avc444SplitGl split;
@@ -98,8 +99,10 @@ SoftwareGlEncoder::Impl::~Impl()
             }
             glDeleteBuffers(1, &s.pbo);
         }
-        GLuint t[2] = {s.main, s.aux};
-        glDeleteTextures(2, t);
+        if (!own_inputs) {
+            GLuint t[2] = {s.main, s.aux};
+            glDeleteTextures(2, t);
+        }
     }
 }
 
@@ -110,14 +113,37 @@ bool SoftwareGlEncoder::Impl::open(SoftwareKind kind)
     enc_w = (cfg.width + 15) / 16 * 16;
     enc_h = (cfg.height + 15) / 16 * 16;
     avc444 = cfg.avc444 != EncoderConfig::Avc444::Off;
-    codec = kind == SoftwareKind::X264 ? make_x264(cfg, enc_w, enc_h) : make_openh264(cfg, enc_w, enc_h);
-    if (!codec || !split.init())
+    switch (kind) {
+    case SoftwareKind::X264:
+        codec = make_x264(cfg, enc_w, enc_h);
+        break;
+    case SoftwareKind::OpenH264:
+        codec = make_openh264(cfg, enc_w, enc_h);
+        break;
+    case SoftwareKind::Mpp:
+#ifdef URDP_MPP
+        codec = make_mpp(cfg, enc_w, enc_h);
+#endif
+        break;
+    }
+    if (!codec)
         return false;
-    name = std::string(codec->name()) + " (software)";
+    own_inputs = codec->own_inputs();
+    if (!split.init(own_inputs))
+        return false;
+    name = std::string(codec->name()) + (own_inputs ? " (hardware)" : " (software)");
     view_size = static_cast<size_t>(enc_w) * enc_h * 3 / 2;
     const GLsizeiptr size = static_cast<GLsizeiptr>(view_size) * (avc444 ? 2 : 1);
     slots.resize(static_cast<size_t>(std::max(cfg.depth, 1)));
     for (auto& s : slots) {
+        if (own_inputs) {
+            const int i = static_cast<int>(&s - slots.data());
+            s.main = codec->input(i, 0);
+            s.aux = codec->input(i, 1);  // the shader writes both
+            if (!s.main || !s.aux)
+                return false;
+            continue;
+        }
         for (GLuint* t : {&s.main, &s.aux}) {
             glGenTextures(1, t);
             glBindTexture(GL_TEXTURE_RECTANGLE, *t);
@@ -136,12 +162,12 @@ bool SoftwareGlEncoder::Impl::open(SoftwareKind kind)
             return false;
         }
     }
-    pic.resize(view_size);
-    aux_pic.resize(avc444 ? view_size : 0);
+    pic.resize(own_inputs ? 0 : view_size);
+    aux_pic.resize(avc444 && !own_inputs ? view_size : 0);
     worker = std::thread([this] { encode_loop(); });
     LOG_INFO("%s band %d: %dx%d, qp %d%s, cap %.1f Mbit/s (0: none), %d threads, depth %zu, BT.709 full range%s", codec->name(),
              cfg.band, enc_w, enc_h, cfg.qp, cfg.max_bitrate ? " at least" : "", cfg.max_bitrate / 1e6,
-             software_threads(cfg), slots.size(),
+             own_inputs ? 1 : software_threads(cfg), slots.size(),
              !avc444 ? "" : cfg.avc444 == EncoderConfig::Avc444::V2 ? ", AVC444v2 views" : ", AVC444 views");
     return true;
 }
@@ -159,9 +185,9 @@ void SoftwareGlEncoder::Impl::encode_loop()
             queue.pop_front();
         }
         Slot& s = slots[static_cast<size_t>(idx)];
-        if (!s.refine)
+        if (!own_inputs && !s.refine)
             std::memcpy(pic.data(), s.mapped, view_size);
-        if (s.with_aux)
+        if (!own_inputs && s.with_aux)
             std::memcpy(aux_pic.data(), s.mapped + view_size, view_size);
         auto picture = [&](EncodedPicture::Part part) {
             EncodedPicture out;
@@ -179,22 +205,31 @@ void SoftwareGlEncoder::Impl::encode_loop()
                                      : split ? EncodedPicture::Part::Main
                                              : EncodedPicture::Part::All);
         EncodedPicture aux_out = split ? picture(EncodedPicture::Part::Aux) : EncodedPicture{};
-        {
-            // the slot is free once copied out: the next picture can go in
-            std::lock_guard lk(mx);
-            s.state = SlotState::Free;
-        }
-        cv.notify_all();
+        // the slot is free once copied out: the next picture can go in; a
+        // codec's own inputs are read while it encodes, free after that
+        auto release = [&] {
+            {
+                std::lock_guard lk(mx);
+                s.state = SlotState::Free;
+            }
+            cv.notify_all();
+        };
+        if (!own_inputs)
+            release();
         const size_t ysize = static_cast<size_t>(enc_w) * enc_h;
         // the main view first, then (one stream) the auxiliary one
-        bool ok = refine || codec->encode(pic.data(), pic.data() + ysize, out.keyframe, &out.data);
+        bool ok = refine || (own_inputs ? codec->encode_input(idx, 0, out.keyframe, &out.data)
+                                        : codec->encode(pic.data(), pic.data() + ysize, out.keyframe, &out.data));
         if (ok && split) {
             out.done_ns = now_ns();
             sink(std::move(out));
             out = std::move(aux_out);
         }
         if (ok && with_aux)
-            ok = codec->encode(aux_pic.data(), aux_pic.data() + ysize, false, &out.aux);
+            ok = own_inputs ? codec->encode_input(idx, 1, false, &out.aux)
+                            : codec->encode(aux_pic.data(), aux_pic.data() + ysize, false, &out.aux);
+        if (own_inputs)
+            release();
         out.done_ns = now_ns();
         out.failed = !ok;
         sink(std::move(out));
@@ -222,7 +257,16 @@ void SoftwareGlEncoder::set_aux(bool on) { impl_->aux_on = on; }
 EncoderCaps software_caps(SoftwareKind kind)
 {
     EncoderCaps c;
-    if (kind == SoftwareKind::X264) {
+    if (kind == SoftwareKind::Mpp) {
+#ifdef URDP_MPP
+        // RKVENC takes H.264 up to 8192 either way
+        c.available = mpp_available();
+        c.max_width = c.max_height = 8192;
+        c.min_width = kMppMinWidth;
+        c.min_height = kMppMinHeight;
+        c.engines = mpp_encoder_cores();
+#endif
+    } else if (kind == SoftwareKind::X264) {
         c.available = x264_available();
         c.max_width = c.max_height = 16384;
     } else {
@@ -257,19 +301,21 @@ bool SoftwareGlEncoder::copy_in(int src_x, int src_y)
     if (!src || !m.split.split(v, static_cast<GLuint>(src), src_x, src_y, m.cfg.width, m.cfg.height, s.main,
                                s.aux, m.enc_w, m.enc_h))
         return false;
-    // the views into the mapped buffer, without waiting for them here (the
-    // auxiliary one always with AVC444: refine() may want it later)
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, s.pbo);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glBindTexture(GL_TEXTURE_RECTANGLE, s.main);
-    glGetTexImage(GL_TEXTURE_RECTANGLE, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-    if (m.avc444) {
-        glBindTexture(GL_TEXTURE_RECTANGLE, s.aux);
-        glGetTexImage(GL_TEXTURE_RECTANGLE, 0, GL_RED, GL_UNSIGNED_BYTE,
-                      reinterpret_cast<void*>(static_cast<uintptr_t>(m.view_size)));
+    if (!m.own_inputs) {
+        // the views into the mapped buffer, without waiting for them here (the
+        // auxiliary one always with AVC444: refine() may want it later)
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, s.pbo);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glBindTexture(GL_TEXTURE_RECTANGLE, s.main);
+        glGetTexImage(GL_TEXTURE_RECTANGLE, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+        if (m.avc444) {
+            glBindTexture(GL_TEXTURE_RECTANGLE, s.aux);
+            glGetTexImage(GL_TEXTURE_RECTANGLE, 0, GL_RED, GL_UNSIGNED_BYTE,
+                          reinterpret_cast<void*>(static_cast<uintptr_t>(m.view_size)));
+        }
+        glBindTexture(GL_TEXTURE_RECTANGLE, 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     }
-    glBindTexture(GL_TEXTURE_RECTANGLE, 0);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     if (s.fence)
         glDeleteSync(s.fence);
     s.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

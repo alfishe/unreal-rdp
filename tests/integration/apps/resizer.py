@@ -52,6 +52,8 @@ def open_window():
     if mode == "drag":
         w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         w.connect("button-press-event", on_press)
+        # the sizes the compositor gives it while the corner is dragged
+        w.connect("configure-event", lambda w, e: print("size", e.width, e.height, flush=True) and False)
     w.show_all()
     state["win"] = w
     state["tick"] = 0

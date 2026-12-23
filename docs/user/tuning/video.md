@@ -57,7 +57,7 @@ fences instead).
 
 | Option | Default | Effect |
 |---|---|---|
-| `--encoder KIND` | auto | `auto`: NVENC if the GPU has it, else x264, else OpenH264 (software); `nvenc`, `x264`, `openh264`: that one or none |
+| `--encoder KIND` | auto | `auto`: NVENC if the GPU has it, else the Rockchip encoder (MPP), else x264, else OpenH264 (software); `nvenc`, `mpp`, `x264`, `openh264`: that one or none |
 | `--bands N` | one per NVENC engine (2 if not known) | the frame is split into N horizontal bands, one encoder session each, encoded in parallel |
 | `--qp N` | 23 | constant quantizer: lower is sharper and more bits |
 | `--cursor MODE` | metadata | the pointer goes apart and the client draws it (no frame per pointer move); `embedded` draws it into the video |
@@ -67,7 +67,8 @@ fences instead).
 | `--avc444-split on\|off` | off | AVC444: `on` (experimental) sends each frame's main view as soon as it is encoded and its color detail in a frame of its own |
 
 All encoder libraries are loaded at run time (NVIDIA's driver,
-`libx264.so.164`, `libopenh264.so.7`): none is needed to build or to run.
+`libx264.so.164` or `.165`, `libopenh264.so.7` or `.8`): none is needed to
+build or to run.
 
 ### NVENC engines per GPU
 

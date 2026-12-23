@@ -5,6 +5,8 @@
 
 #include "encode/avc444_split_gl.h"
 
+#include <initializer_list>
+
 #include "util/log.h"
 
 namespace urdp {
@@ -16,11 +18,8 @@ namespace {
 // them written. Row 0 of the views is the first row of the textures'
 // memory, what NVENC reads as the top; texelFetch row 0 of the source is
 // its first row too.
-const char* const kCompute = R"(#version 430
-layout(local_size_x = 16, local_size_y = 8) in;
+const char* const kCommon = R"(
 uniform sampler2D src;
-layout(r8) uniform writeonly image2DRect main_img;
-layout(r8) uniform writeonly image2DRect aux_img;
 uniform ivec2 origin;
 uniform ivec2 size;
 uniform ivec2 aligned;
@@ -35,6 +34,14 @@ ivec3 yuv(ivec2 p)
     const int v = (32768 * c.r - 29763 * c.g - 3005 * c.b + (128 << 16) + 32768) >> 16;
     return clamp(ivec3(y, u, v), 0, 255);
 }
+)";
+
+// A byte an image store: GL_R8 views, what NVENC takes and the software
+// encoders' read-back wants.
+const char* const kBytes = R"(
+layout(local_size_x = 16, local_size_y = 8) in;
+layout(r8) uniform writeonly image2DRect main_img;
+layout(r8) uniform writeonly image2DRect aux_img;
 void put_main(int x, int y, int v) { imageStore(main_img, ivec2(x, y), vec4(float(v) / 255.0)); }
 void put_aux(int x, int y, int v) { imageStore(aux_img, ivec2(x, y), vec4(float(v) / 255.0)); }
 
@@ -79,10 +86,64 @@ void main()
 }
 )";
 
-GLuint compile(GLenum type, const char* src)
+// The same views, four bytes an image store: GL_RGBA8 views a quarter as
+// wide, for imported buffers (MPP), where a store is a write to memory. One
+// invocation per 8x2 block; positions below are in texels of 4 bytes.
+const char* const kPacked = R"(
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8) uniform writeonly image2D main_img;
+layout(rgba8) uniform writeonly image2D aux_img;
+void put_main(int x, int y, ivec4 v) { imageStore(main_img, ivec2(x, y), vec4(v) / 255.0); }
+void put_aux(int x, int y, ivec4 v) { imageStore(aux_img, ivec2(x, y), vec4(v) / 255.0); }
+
+void main()
+{
+    const int W = aligned.x, H = aligned.y;
+    const int gx = int(gl_GlobalInvocationID.x), by = int(gl_GlobalInvocationID.y);
+    if (gx >= W / 8 || by >= H / 2)
+        return;
+    const int y = 2 * by;
+    // four 2x2 blocks:  a b
+    //                   c d
+    ivec3 a[4], b[4], c[4], d[4];
+    ivec2 uv[4];  // their chroma
+    for (int i = 0; i < 4; i++) {
+        const int x = 8 * gx + 2 * i;
+        a[i] = yuv(ivec2(x, y));
+        b[i] = yuv(ivec2(x + 1, y));
+        c[i] = yuv(ivec2(x, y + 1));
+        d[i] = yuv(ivec2(x + 1, y + 1));
+        uv[i] = (a[i].yz + b[i].yz + c[i].yz + d[i].yz) >> 2;
+    }
+    for (int h = 0; h < 2; h++) {
+        const int i = 2 * h, j = i + 1, x = 2 * gx + h;
+        put_main(x, y, ivec4(a[i].x, b[i].x, a[j].x, b[j].x));
+        put_main(x, y + 1, ivec4(c[i].x, d[i].x, c[j].x, d[j].x));
+        put_main(x, H + by, ivec4(uv[i], uv[j]));
+        if (v2 == 0) {
+            const int r = 16 * (by / 8) + by % 8;
+            put_aux(x, r, ivec4(c[i].y, d[i].y, c[j].y, d[j].y));
+            put_aux(x, r + 8, ivec4(c[i].z, d[i].z, c[j].z, d[j].z));
+            put_aux(x, H + by, ivec4(b[i].yz, b[j].yz));
+        }
+    }
+    if (v2 != 0) {
+        // a byte per block: U in the left half, V in the right
+        const int right = W / 8;
+        put_aux(gx, y, ivec4(b[0].y, b[1].y, b[2].y, b[3].y));
+        put_aux(gx, y + 1, ivec4(d[0].y, d[1].y, d[2].y, d[3].y));
+        put_aux(right + gx, y, ivec4(b[0].z, b[1].z, b[2].z, b[3].z));
+        put_aux(right + gx, y + 1, ivec4(d[0].z, d[1].z, d[2].z, d[3].z));
+        put_aux(gx, H + by, ivec4(c[0].y, c[1].y, c[2].y, c[3].y));
+        put_aux(right + gx, H + by, ivec4(c[0].z, c[1].z, c[2].z, c[3].z));
+    }
+}
+)";
+
+GLuint compile(GLenum type, std::initializer_list<const char*> parts)
 {
     const GLuint s = glCreateShader(type);
-    glShaderSource(s, 1, &src, nullptr);
+    glShaderSource(s, static_cast<GLsizei>(parts.size()), parts.begin(), nullptr);
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -106,9 +167,10 @@ Avc444SplitGl::~Avc444SplitGl()
         glDeleteSamplers(1, &sampler_);
 }
 
-bool Avc444SplitGl::init()
+bool Avc444SplitGl::init(bool packed)
 {
-    const GLuint cs = compile(GL_COMPUTE_SHADER, kCompute);
+    packed_ = packed;
+    const GLuint cs = compile(GL_COMPUTE_SHADER, {"#version 430\n", kCommon, packed ? kPacked : kBytes});
     if (!cs)
         return false;
     program_ = glCreateProgram();
@@ -149,9 +211,12 @@ bool Avc444SplitGl::split(Avc444Version v, GLuint src, int src_x, int src_y, int
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, src);
     glBindSampler(0, sampler_);
-    glBindImageTexture(0, main_tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
-    glBindImageTexture(1, aux_tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
-    glDispatchCompute(static_cast<GLuint>((width / 2 + 15) / 16), static_cast<GLuint>((height / 2 + 7) / 8), 1);
+    const GLenum format = packed_ ? GL_RGBA8 : GL_R8;
+    glBindImageTexture(0, main_tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, format);
+    glBindImageTexture(1, aux_tex, 0, GL_FALSE, 0, GL_WRITE_ONLY, format);
+    // 2x2 pixels an invocation (8x2 packed)
+    const int columns = packed_ ? (width / 8 + 7) / 8 : (width / 2 + 15) / 16;
+    glDispatchCompute(static_cast<GLuint>(columns), static_cast<GLuint>((height / 2 + 7) / 8), 1);
     // the views are read as textures next (NVENC, tests): image writes made visible
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT | GL_PIXEL_BUFFER_BARRIER_BIT);
     glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);

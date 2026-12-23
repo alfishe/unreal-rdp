@@ -61,11 +61,18 @@ EOF
 }
 
 # DIR: prints frames, changing frames, flickers; exit 1 on a flicker or when
-# the window hardly changed
+# the window hardly changed. The application's sizes (resizer.log) count as
+# changes too: a drag grows the window a few pixels a frame, less than a cell
+# of the comparison, so without the compositor's open and close animations
+# (mutter-rt's core has none) the pictures alone hardly change.
 check() {
     python3 - "$1" "$cols" <<'EOF'
 import sys, os
 work, cols = sys.argv[1], int(sys.argv[2])
+try:
+    sizes = len({l for l in open(os.path.join(work, "resizer.log")) if l.startswith("size ")})
+except OSError:
+    sizes = 0
 pics = {}
 for line in open(os.path.join(work, "surfaces.txt")):
     name, h = line.split()
@@ -101,10 +108,10 @@ for i in range(1, len(frames) - 1):
                 with open(os.path.join(work, "flicker-%s-%s.pgm" % (ids[i], k)), "wb") as f:
                     f.write(b"P5 %d %d 255\n" % (cols, h) + pic)
 changes = sum(1 for i in range(1, len(frames)) if d(frames[i - 1], frames[i]) >= 2)
-print("frames %d, changing %d, flickering %d" % (len(frames), changes, len(flicker)))
+print("frames %d, changing %d, application sizes %d, flickering %d" % (len(frames), changes, sizes, len(flicker)))
 for f in flicker[:10]:
     print("  frame %s: cells changed to previous %d, to next %d, previous to next %d" % f)
-if changes < 30:
+if changes < 30 and sizes < 30:
     print("  the window hardly changed, the test did not run")
     sys.exit(1)
 sys.exit(1 if flicker else 0)
